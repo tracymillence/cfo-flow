@@ -250,13 +250,29 @@ function cashFlowApp() {
 
     debtForm: {
       type: 'receivable',
+      termType: 'timed', // 'timed' (Có thời hạn -> đồng bộ Timeline) | 'open_ended' (Không thời hạn -> chỉ theo dõi)
       personName: '',
       amount: '',
       dueDate: new Date().toISOString().slice(0, 10),
+      hubRole: 'hub4_personal',
       status: 'pending',
       settledAccount: 'Vietcombank',
       syncToAccount: true,
       note: ''
+    },
+    debtPartialForm: {
+      debtId: null,
+      personName: '',
+      type: 'payable',
+      totalAmount: 0,
+      paidAmount: 0,
+      remainingAmount: 0,
+      payAmount: '',
+      accountName: 'Vietcombank',
+      syncToAccount: true,
+      date: new Date().toISOString().slice(0, 10),
+      note: '',
+      loading: false
     },
     selectedDebtIds: [],
     debtSettlementForm: {
@@ -427,7 +443,8 @@ function cashFlowApp() {
       supplierPayment: false,
       upcomingComplete: false,
       orderSettlement: false,
-      debtSettlement: false
+      debtSettlement: false,
+      debtPartial: false
     },
 
     selectedSupplierForHistory: null,
@@ -2469,16 +2486,48 @@ function cashFlowApp() {
       }
     },
 
-    // ==================== 5. SỔ NỢ 2 CHIỀU (CRUD & ĐỒNG BỘ TÀI KHOẢN NGÂN HÀNG) ====================
+    // ==================== 5. SỔ NỢ 2 CHIỀU (CÓ HẠN / KHÔNG HẠN, TRẢ TỪNG PHẦN & ĐỒNG BỘ NGÂN HÀNG) ====================
+    getDebtRemaining(d) {
+      if (!d || d.status === 'paid') return 0;
+      return Math.max(0, (Number(d.amount) || 0) - (Number(d.paidAmount) || 0));
+    },
+
+    isDebtTimedClient(d) {
+      if (!d) return false;
+      if (d.termType === 'open_ended') return false;
+      return Boolean(d.dueDate && String(d.dueDate).trim());
+    },
+
+    get filteredDebts() {
+      let list = [...(this.dashboard?.allDebts || [])];
+      if (this.debtFilter === 'timed') list = list.filter(d => this.isDebtTimedClient(d));
+      else if (this.debtFilter === 'open_ended') list = list.filter(d => !this.isDebtTimedClient(d));
+      else if (this.debtFilter === 'receivable') list = list.filter(d => d.type === 'receivable');
+      else if (this.debtFilter === 'payable') list = list.filter(d => d.type === 'payable');
+      else if (this.debtFilter === 'pending') list = list.filter(d => d.status !== 'paid');
+      else if (this.debtFilter === 'paid') list = list.filter(d => d.status === 'paid');
+
+      return list.sort((a, b) => {
+        const statusRankA = a.status === 'paid' ? 2 : (this.isDebtTimedClient(a) ? 0 : 1);
+        const statusRankB = b.status === 'paid' ? 2 : (this.isDebtTimedClient(b) ? 0 : 1);
+        if (statusRankA !== statusRankB) return statusRankA - statusRankB;
+        if (statusRankA === 0) return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
+        return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+      });
+    },
+
     openDebtModal(debt = null) {
-      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list[0]?.name) || 'Vietcombank';
+      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || 'Vietcombank';
       if (debt) {
         this.editingDebtId = debt._id;
+        const resolvedTerm = this.isDebtTimedClient(debt) ? 'timed' : 'open_ended';
         this.debtForm = {
           type: debt.type,
+          termType: resolvedTerm,
           personName: debt.personName,
           amount: debt.amount,
           dueDate: debt.dueDate || new Date().toISOString().slice(0, 10),
+          hubRole: debt.hubRole || 'hub4_personal',
           status: debt.status || 'pending',
           settledAccount: debt.settledAccount || defaultAcc,
           syncToAccount: debt.status === 'paid' ? Boolean(debt.accountSynced) : true,
@@ -2488,9 +2537,11 @@ function cashFlowApp() {
         this.editingDebtId = null;
         this.debtForm = {
           type: 'receivable',
+          termType: 'timed',
           personName: '',
           amount: '',
           dueDate: new Date().toISOString().slice(0, 10),
+          hubRole: 'hub4_personal',
           status: 'pending',
           settledAccount: defaultAcc,
           syncToAccount: true,
@@ -2501,13 +2552,15 @@ function cashFlowApp() {
     },
 
     copyDebt(debt) {
-      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list[0]?.name) || 'Vietcombank';
+      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || 'Vietcombank';
       this.editingDebtId = null;
       this.debtForm = {
         type: debt.type,
+        termType: this.isDebtTimedClient(debt) ? 'timed' : 'open_ended',
         personName: debt.personName + ' (Bản sao)',
         amount: debt.amount,
-        dueDate: new Date().toISOString().slice(0, 10),
+        dueDate: debt.dueDate || new Date().toISOString().slice(0, 10),
+        hubRole: debt.hubRole || 'hub4_personal',
         status: 'pending',
         settledAccount: debt.settledAccount || defaultAcc,
         syncToAccount: true,
@@ -2519,11 +2572,25 @@ function cashFlowApp() {
 
     async submitDebt() {
       try {
+        if (!this.debtForm.personName || !this.debtForm.personName.trim()) {
+          alert('Vui lòng nhập tên đối tượng nợ!');
+          return;
+        }
+        if ((Number(this.debtForm.amount) || 0) <= 0) {
+          alert('Số tiền nợ phải lớn hơn 0đ!');
+          return;
+        }
+        if (this.debtForm.termType === 'timed' && !this.debtForm.dueDate) {
+          alert('Vui lòng chọn ngày đáo hạn cho khoản Nợ Có Thời Hạn!');
+          return;
+        }
+
         const url = this.editingDebtId ? `/api/debts/${this.editingDebtId}` : '/api/debts';
         const method = this.editingDebtId ? 'PUT' : 'POST';
 
         const payload = {
           ...this.debtForm,
+          dueDate: this.debtForm.termType === 'timed' ? this.debtForm.dueDate : '',
           syncToAccount: Boolean(this.debtForm.settledAccount)
         };
 
@@ -2537,12 +2604,76 @@ function cashFlowApp() {
           this.notify(this.editingDebtId ? '✓ Đã cập nhật khoản nợ!' : '✓ Đã thêm khoản nợ mới!');
           this.modals.debt = false;
           await this.fetchDashboard();
+          await this.fetchUpcomingTransactions();
           await this.fetchProjectionHealth();
         } else {
           alert('Lỗi: ' + (data.message || data.error));
         }
       } catch (err) {
         alert('Lỗi: ' + err.message);
+      }
+    },
+
+    openDebtPartialModal(debt) {
+      if (!debt || debt.status === 'paid') return;
+      const defaultAcc = debt.settledAccount || (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || 'Vietcombank';
+      const rem = this.getDebtRemaining(debt);
+      this.debtPartialForm = {
+        debtId: debt._id,
+        personName: debt.personName,
+        type: debt.type,
+        totalAmount: Number(debt.amount) || 0,
+        paidAmount: Number(debt.paidAmount) || 0,
+        remainingAmount: rem,
+        payAmount: '',
+        accountName: defaultAcc,
+        syncToAccount: true,
+        date: new Date().toISOString().slice(0, 10),
+        note: '',
+        loading: false
+      };
+      this.modals.debtPartial = true;
+    },
+
+    async submitDebtPartialPayment() {
+      if (this.debtPartialForm.loading) return;
+      const amt = Number(this.debtPartialForm.payAmount) || 0;
+      if (amt <= 0) {
+        alert('Vui lòng nhập số tiền thanh toán lớn hơn 0đ!');
+        return;
+      }
+      if (amt > this.debtPartialForm.remainingAmount + 1) {
+        alert(`Số tiền thanh toán vượt quá số nợ còn lại (${this.formatVND(this.debtPartialForm.remainingAmount)})!`);
+        return;
+      }
+
+      this.debtPartialForm.loading = true;
+      try {
+        const res = await this.authFetch(`/api/debts/${this.debtPartialForm.debtId}/partial-pay`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: amt,
+            accountName: this.debtPartialForm.accountName,
+            syncToAccount: Boolean(this.debtPartialForm.accountName) && this.debtPartialForm.syncToAccount,
+            date: this.debtPartialForm.date,
+            note: this.debtPartialForm.note
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          this.notify(data.message || '✓ Đã ghi nhận thanh toán 1 phần!');
+          this.modals.debtPartial = false;
+          await this.fetchDashboard();
+          await this.fetchUpcomingTransactions();
+          await this.fetchProjectionHealth();
+        } else {
+          alert('Lỗi: ' + (data.message || data.error));
+        }
+      } catch (err) {
+        alert('Lỗi: ' + err.message);
+      } finally {
+        this.debtPartialForm.loading = false;
       }
     },
 
@@ -2616,12 +2747,13 @@ function cashFlowApp() {
 
       targetDebts.forEach(d => {
         if (action === 'paid' && d.status !== 'paid') {
+          const rem = this.getDebtRemaining(d);
           if (d.type === 'receivable') {
             recCount++;
-            recAmt += (Number(d.amount) || 0);
+            recAmt += rem;
           } else {
             payCount++;
-            payAmt += (Number(d.amount) || 0);
+            payAmt += rem;
           }
         } else if (action === 'pending' && d.status === 'paid') {
           if (d.type === 'receivable') {
@@ -2692,6 +2824,7 @@ function cashFlowApp() {
           this.modals.debtSettlement = false;
           this.selectedDebtIds = [];
           await this.fetchDashboard();
+          await this.fetchUpcomingTransactions();
           await this.fetchProjectionHealth();
         } else {
           alert('Lỗi: ' + (data.message || data.error));
@@ -2722,6 +2855,7 @@ function cashFlowApp() {
           this.notify('🗑️ Đã xóa khoản nợ!');
           this.selectedDebtIds = this.selectedDebtIds.filter(dId => dId !== String(id));
           await this.fetchDashboard();
+          await this.fetchUpcomingTransactions();
           await this.fetchProjectionHealth();
         }
       } catch (err) {
@@ -3828,6 +3962,15 @@ function cashFlowApp() {
           this.openPersonalExpenseModal(bill, 'fixed_bill');
         } else {
           alert('Khoản hóa đơn cố định này được đồng bộ từ Sổ Chi Tiêu Cá Nhân (Hub 4).');
+        }
+        return;
+      }
+      if (item.isPersonalDebt) {
+        const debt = (this.dashboard?.allDebts || []).find(d => String(d._id) === String(item.personalDebtId));
+        if (debt) {
+          this.openDebtModal(debt);
+        } else {
+          alert('Khoản nợ có thời hạn này được đồng bộ từ Sổ Nợ 2 Chiều.');
         }
         return;
       }

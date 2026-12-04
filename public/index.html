@@ -818,17 +818,18 @@
                 </div>
               </div>
 
-              <!-- Top 2 pending debts -->
+              <!-- Top 3 pending debts -->
               <div class="space-y-1.5 pt-1">
-                <template x-for="d in (dashboard.allDebts || []).slice(0, 3)" :key="d._id">
+                <template x-for="d in (dashboard.allDebts || []).filter(x => x.status !== 'paid').slice(0, 3)" :key="d._id">
                   <div class="p-2.5 rounded-lg border border-slate-100 bg-slate-50/50 flex items-center justify-between text-xs">
-                    <div>
-                      <span class="px-1 py-0.2 rounded text-[9px] font-bold"
+                    <div class="flex items-center gap-1 min-w-0">
+                      <span class="px-1 py-0.2 rounded text-[9px] font-bold shrink-0"
                             :class="d.type === 'receivable' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'"
-                            x-text="d.type === 'receivable' ? 'Bạn nợ tôi' : 'Tôi nợ'"></span>
-                      <strong class="ml-1 text-slate-800" x-text="d.personName"></strong>
+                            x-text="d.type === 'receivable' ? 'Họ nợ' : 'Tôi nợ'"></span>
+                      <span class="text-[10px] shrink-0" x-text="isDebtTimedClient(d) ? '📅' : '♾️'" :title="isDebtTimedClient(d) ? 'Có thời hạn' : 'Không thời hạn'"></span>
+                      <strong class="text-slate-800 truncate" x-text="d.personName"></strong>
                     </div>
-                    <strong class="font-mono" x-text="formatVND(d.amount)"></strong>
+                    <strong class="font-mono shrink-0" x-text="formatVND(getDebtRemaining(d))"></strong>
                   </div>
                 </template>
               </div>
@@ -1495,14 +1496,14 @@
                       <!-- Icon Badge -->
                       <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-sm mt-0.5"
                            :class="item.type === 'income' ? 'bg-emerald-100 text-emerald-700' : (item.isSupplierDebt ? 'bg-amber-100 text-amber-800' : (item.isFixedBill ? 'bg-purple-100 text-purple-700' : 'bg-rose-100 text-rose-700'))">
-                        <i :class="item.isSupplierDebt ? 'fa-solid fa-truck-ramp-box' : (item.isFixedBill ? 'fa-solid fa-calendar-check' : (item.type === 'income' ? 'fa-solid fa-arrow-down-left' : 'fa-solid fa-arrow-up-right'))"></i>
+                        <i :class="item.isSupplierDebt ? 'fa-solid fa-truck-ramp-box' : (item.isFixedBill ? 'fa-solid fa-calendar-check' : (item.isPersonalDebt ? 'fa-solid fa-handshake' : (item.type === 'income' ? 'fa-solid fa-arrow-down-left' : 'fa-solid fa-arrow-up-right')))"></i>
                       </div>
 
                       <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-center gap-1.5">
                           <span class="px-2 py-0.5 rounded text-[10px] font-bold"
                                 :class="item.type === 'income' ? 'bg-emerald-200/70 text-emerald-800' : (item.isSupplierDebt ? 'bg-amber-200/80 text-amber-900 border border-amber-300' : (item.isFixedBill ? 'bg-purple-200/80 text-purple-900 border border-purple-300' : 'bg-rose-200/70 text-rose-800'))"
-                                x-text="item.isSupplierDebt ? 'HẠN NỢ NCC' : (item.isFixedBill ? 'HÓA ĐƠN CỐ ĐỊNH' : (item.type === 'income' ? 'DỰ THU' : 'DỰ CHI'))"></span>
+                                x-text="item.isSupplierDebt ? 'HẠN NỢ NCC' : (item.isFixedBill ? 'HÓA ĐƠN CỐ ĐỊNH' : (item.isPersonalDebt ? (item.type === 'income' ? '📅 NỢ CÓ HẠN (THU)' : '📅 NỢ CÓ HẠN (TRẢ)') : (item.type === 'income' ? 'DỰ THU' : 'DỰ CHI')))"></span>
 
                           <span class="px-2 py-0.5 rounded text-[10px] font-medium"
                                 :class="{
@@ -1575,12 +1576,12 @@
                             </button>
 
                             <button type="button" @click="editUpcomingTransaction(item)"
-                                    :title="item.isFixedBill ? 'Chỉnh sửa Hóa Đơn Cố Định này' : 'Chỉnh sửa khoản Dự Thu / Dự Chi này'"
+                                    :title="item.isFixedBill ? 'Chỉnh sửa Hóa Đơn Cố Định này' : (item.isPersonalDebt ? 'Chỉnh sửa khoản Nợ Có Thời Hạn này' : 'Chỉnh sửa khoản Dự Thu / Dự Chi này')"
                                     class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 text-slate-500 transition flex items-center justify-center text-xs cursor-pointer">
                               <i class="fa-solid fa-pen"></i>
                             </button>
 
-                            <button type="button" x-show="!item.isFixedBill" @click="deleteUpcomingTransaction(item._id, false)"
+                            <button type="button" x-show="!item.isFixedBill && !item.isPersonalDebt" @click="deleteUpcomingTransaction(item._id, false)"
                                     title="Xóa khoản dự kiến này"
                                     class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-400 transition flex items-center justify-center text-xs cursor-pointer">
                               <i class="fa-solid fa-trash-can"></i>
@@ -2574,18 +2575,61 @@
               </button>
             </div>
 
-            <!-- 2 Big Cards -->
-            <div class="grid grid-cols-2 gap-3">
-              <div class="p-4 rounded-xl bg-emerald-50/60 border border-emerald-100">
-                <span class="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">BẠN NỢ TÔI:</span>
-                <div class="text-xl font-extrabold font-mono text-emerald-700 mt-1"
+            <!-- 2 Big Cards (Tách bạch Có thời hạn vs Không thời hạn) -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="p-4 rounded-xl bg-emerald-50/60 border border-emerald-100 space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <span class="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">🟢 HỌ NỢ TÔI (PHẢI THU):</span>
+                  <span class="text-[10px] font-semibold text-emerald-700">Chưa thu</span>
+                </div>
+                <div class="text-xl font-extrabold font-mono text-emerald-700"
                      x-text="formatVND(dashboard.debtSummary?.totalReceivable)"></div>
+                <div class="pt-1.5 border-t border-emerald-200/60 flex items-center justify-between text-[10px] font-mono text-emerald-900/80">
+                  <span>📅 Có hạn: <strong x-text="formatVND(dashboard.debtSummary?.timedReceivable || 0)"></strong></span>
+                  <span>♾️ Không hạn: <strong x-text="formatVND(dashboard.debtSummary?.openReceivable || 0)"></strong></span>
+                </div>
               </div>
-              <div class="p-4 rounded-xl bg-rose-50/60 border border-rose-100">
-                <span class="text-[10px] font-bold text-rose-800 uppercase tracking-wider">TÔI NỢ BẠN:</span>
-                <div class="text-xl font-extrabold font-mono text-rose-600 mt-1"
+              <div class="p-4 rounded-xl bg-rose-50/60 border border-rose-100 space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <span class="text-[10px] font-bold text-rose-800 uppercase tracking-wider">🔴 TÔI NỢ HỌ (PHẢI TRẢ):</span>
+                  <span class="text-[10px] font-semibold text-rose-700">Chưa trả</span>
+                </div>
+                <div class="text-xl font-extrabold font-mono text-rose-600"
                      x-text="formatVND(dashboard.debtSummary?.totalPayable)"></div>
+                <div class="pt-1.5 border-t border-rose-200/60 flex items-center justify-between text-[10px] font-mono text-rose-900/80">
+                  <span>📅 Có hạn: <strong x-text="formatVND(dashboard.debtSummary?.timedPayable || 0)"></strong></span>
+                  <span>♾️ Không hạn: <strong x-text="formatVND(dashboard.debtSummary?.openPayable || 0)"></strong></span>
+                </div>
               </div>
+            </div>
+
+            <!-- Bộ lọc nhanh Có thời hạn / Không thời hạn / 2 chiều -->
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+              <button type="button" @click="debtFilter = 'all'"
+                      class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                      :class="debtFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'">
+                Tất cả (<span x-text="(dashboard.allDebts || []).length"></span>)
+              </button>
+              <button type="button" @click="debtFilter = 'timed'"
+                      class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                      :class="debtFilter === 'timed' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'">
+                📅 Có thời hạn (<span x-text="dashboard.debtSummary?.timedCount || 0"></span>)
+              </button>
+              <button type="button" @click="debtFilter = 'open_ended'"
+                      class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                      :class="debtFilter === 'open_ended' ? 'bg-purple-600 text-white' : 'bg-purple-50 text-purple-700 hover:bg-purple-100'">
+                ♾️ Không thời hạn (<span x-text="dashboard.debtSummary?.openCount || 0"></span>)
+              </button>
+              <button type="button" @click="debtFilter = 'receivable'"
+                      class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                      :class="debtFilter === 'receivable' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'">
+                🟢 Họ nợ tôi
+              </button>
+              <button type="button" @click="debtFilter = 'payable'"
+                      class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                      :class="debtFilter === 'payable' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-700 hover:bg-rose-100'">
+                🔴 Tôi nợ họ
+              </button>
             </div>
 
             <!-- Thanh chọn nhiều & thao tác hàng loạt cho Sổ Nợ 2 Chiều -->
@@ -2615,7 +2659,10 @@
 
             <!-- Debts List -->
             <div class="space-y-2 pt-1">
-              <template x-for="d in dashboard.allDebts" :key="d._id">
+              <div x-show="filteredDebts.length === 0" class="py-6 text-center text-xs text-slate-400 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
+                Chưa có khoản nợ nào trong mục lọc này. Bấm <strong>+ Thêm Khoản Nợ</strong> để ghi nhận!
+              </div>
+              <template x-for="d in filteredDebts" :key="d._id">
                 <div class="p-3.5 rounded-xl border transition flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                      :class="[
                        d.status === 'paid' ? 'bg-slate-50/80 border-slate-200/70' : 'bg-white border-slate-200/80 hover:border-slate-300',
@@ -2628,7 +2675,10 @@
                       <div class="flex flex-wrap items-center gap-1.5">
                         <span class="px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap"
                               :class="d.type === 'receivable' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'"
-                              x-text="d.type === 'receivable' ? 'Bạn nợ tôi' : 'Tôi nợ bạn'"></span>
+                              x-text="d.type === 'receivable' ? 'Họ nợ tôi' : 'Tôi nợ họ'"></span>
+                        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap"
+                              :class="isDebtTimedClient(d) ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70' : 'bg-purple-50 text-purple-700 border border-purple-200/70'"
+                              x-text="isDebtTimedClient(d) ? '📅 Có hạn' : '♾️ Không hạn'"></span>
                         <strong class="text-xs font-bold text-slate-900" x-text="d.personName"></strong>
                         <span x-show="d.status === 'paid' && d.settledAccount"
                               class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200/60 text-[10px] font-semibold flex items-center gap-1">
@@ -2636,18 +2686,31 @@
                           <span x-text="d.settledAccount"></span>
                         </span>
                       </div>
-                      <p class="text-[10px] text-slate-400 mt-0.5 truncate" x-text="'Hạn: ' + formatDate(d.dueDate) + (d.note ? ' • ' + d.note : '')"></p>
+                      <p class="text-[10px] text-slate-500 mt-0.5 truncate"
+                         x-text="(isDebtTimedClient(d) ? ('Hạn: ' + formatDate(d.dueDate) + (d.status !== 'paid' ? ' • ↗ Đồng bộ Timeline' : '')) : 'Không thời hạn • Không làm nhiễu Timeline') + (d.note ? ' • ' + d.note : '')"></p>
+                      <p x-show="d.status !== 'paid' && (d.paidAmount || 0) > 0"
+                         class="text-[10px] font-mono font-semibold text-indigo-600 mt-0.5"
+                         x-text="'Đã ' + (d.type === 'receivable' ? 'thu' : 'trả') + ': ' + formatVND(d.paidAmount || 0) + ' / ' + formatVND(d.amount || 0)"></p>
                     </div>
                   </div>
 
-                  <div class="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
-                    <strong class="font-mono text-xs font-bold" :class="d.status === 'paid' ? 'line-through text-slate-400' : 'text-slate-900'" x-text="formatVND(d.amount)"></strong>
+                  <div class="flex flex-wrap items-center justify-between sm:justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
+                    <div class="text-right">
+                      <strong class="font-mono text-xs font-bold block"
+                              :class="d.status === 'paid' ? 'line-through text-slate-400' : (d.type === 'receivable' ? 'text-emerald-700' : 'text-rose-600')"
+                              x-text="formatVND(d.status === 'paid' ? d.amount : getDebtRemaining(d))"></strong>
+                      <span x-show="d.status !== 'paid' && (d.paidAmount || 0) > 0" class="text-[9px] text-slate-400">Còn lại</span>
+                    </div>
+
+                    <button type="button" x-show="d.status !== 'paid'" @click="openDebtPartialModal(d)"
+                            class="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold transition whitespace-nowrap cursor-pointer"
+                            x-text="d.type === 'receivable' ? 'Thu 1 phần' : 'Trả 1 phần'"></button>
 
                     <button type="button" @click="toggleDebtStatus(d._id)"
                             class="px-2.5 py-1 rounded-lg text-[10px] font-bold transition whitespace-nowrap cursor-pointer flex items-center gap-1 shadow-2xs"
                             :class="d.status === 'paid' ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200' : 'bg-purple-600 text-white hover:bg-purple-700'">
                       <i class="fa-solid" :class="d.status === 'paid' ? 'fa-check' : 'fa-hand-holding-dollar'"></i>
-                      <span x-text="d.status === 'paid' ? 'Đã Xong' : 'Chờ Trả'"></span>
+                      <span x-text="d.status === 'paid' ? 'Đã Xong' : 'Tất toán'"></span>
                     </button>
 
                     <div class="flex items-center gap-1 border-l border-slate-100 pl-2">
@@ -4214,32 +4277,64 @@
             <button type="button" @click="debtForm.type = 'receivable'"
                     class="py-2 rounded-xl text-xs font-bold border transition text-center"
                     :class="debtForm.type === 'receivable' ? 'bg-emerald-50 border-emerald-500 text-emerald-700' : 'bg-slate-50 border-slate-200 text-slate-600'">
-              Bạn nợ tôi (Thu về)
+              🟢 Họ nợ tôi (Thu về)
             </button>
             <button type="button" @click="debtForm.type = 'payable'"
                     class="py-2 rounded-xl text-xs font-bold border transition text-center"
                     :class="debtForm.type === 'payable' ? 'bg-rose-50 border-rose-500 text-rose-700' : 'bg-slate-50 border-slate-200 text-slate-600'">
-              Tôi nợ bạn (Phải trả)
+              🔴 Tôi nợ họ (Phải trả)
             </button>
           </div>
         </div>
 
+        <!-- Phân loại Có thời hạn vs Không thời hạn -->
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Thời hạn thanh toán</label>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" @click="debtForm.termType = 'timed'; if (!debtForm.dueDate) debtForm.dueDate = new Date().toISOString().slice(0, 10)"
+                    class="py-2 px-2 rounded-xl text-xs font-bold border transition text-center cursor-pointer"
+                    :class="debtForm.termType !== 'open_ended' ? 'bg-indigo-50 border-indigo-500 text-indigo-700' : 'bg-slate-50 border-slate-200 text-slate-600'">
+              📅 Có thời hạn
+            </button>
+            <button type="button" @click="debtForm.termType = 'open_ended'"
+                    class="py-2 px-2 rounded-xl text-xs font-bold border transition text-center cursor-pointer"
+                    :class="debtForm.termType === 'open_ended' ? 'bg-purple-50 border-purple-500 text-purple-700' : 'bg-slate-50 border-slate-200 text-slate-600'">
+              ♾️ Không thời hạn
+            </button>
+          </div>
+          <p class="text-[10px] mt-1 px-2 py-1 rounded-lg"
+             :class="debtForm.termType === 'open_ended' ? 'bg-purple-50 text-purple-800' : 'bg-indigo-50 text-indigo-800'"
+             x-text="debtForm.termType === 'open_ended' ? '♾️ Chỉ lưu theo dõi trong Sổ Nợ — KHÔNG làm ảo hay báo đỏ Timeline ngắn hạn.' : '📅 Tự động đồng bộ lên Timeline Dự Thu / Dự Chi & Sức khỏe dòng tiền đúng ngày hẹn.'"></p>
+        </div>
+
         <div>
           <label class="block text-[11px] font-semibold text-slate-500 mb-1">Tên đối tượng nợ</label>
-          <input type="text" x-model="debtForm.personName" required placeholder="VD: Chị Lan, Bạn Tuấn..."
+          <input type="text" x-model="debtForm.personName" required placeholder="VD: Yến, Kiên, Ngân, Nợ thẻ..."
                  class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
         </div>
 
         <div>
-          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Số tiền (đ)</label>
-          <input type="number" step="any" x-model.number="debtForm.amount" required placeholder="VD: 500000"
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Số tiền gốc (đ)</label>
+          <input type="number" step="any" x-model.number="debtForm.amount" required placeholder="VD: 4000000"
                  class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono focus:ring-2 focus:ring-slate-900 focus:outline-none">
         </div>
 
-        <div>
-          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Hạn thanh toán</label>
-          <input type="date" x-model="debtForm.dueDate" required
-                 class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
+        <div x-show="debtForm.termType !== 'open_ended'" class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Ngày đáo hạn</label>
+            <input type="date" x-model="debtForm.dueDate"
+                   class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Hub trên Timeline</label>
+            <select x-model="debtForm.hubRole"
+                    class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
+              <option value="hub4_personal">Hub 4: Cá Nhân</option>
+              <option value="hub1_income">Hub 1: Kinh Doanh</option>
+              <option value="hub2_dining">Hub 2: Ăn Nhóm</option>
+              <option value="hub3_family">Hub 3: Gia Đình</option>
+            </select>
+          </div>
         </div>
 
         <div>
@@ -4282,6 +4377,71 @@
           <button type="submit"
                   class="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition"
                   x-text="editingDebtId ? 'Cập Nhật' : 'Lưu Khoản Nợ'"></button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: TRẢ / THU TỪNG PHẦN (TRẢ GÓP SỔ NỢ 2 CHIỀU) -->
+  <div x-show="modals.debtPartial" x-cloak
+       class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 max-w-sm w-full shadow-modal space-y-4"
+         @click.away="modals.debtPartial = false">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900"
+              x-text="debtPartialForm.type === 'receivable' ? 'Thu 1 Phần Nợ (Trả góp)' : 'Trả 1 Phần Nợ (Trả góp)'"></h3>
+          <p class="text-[11px] text-slate-400 mt-0.5" x-text="debtPartialForm.personName"></p>
+        </div>
+        <button type="button" @click="modals.debtPartial = false" class="text-slate-400 hover:text-slate-700">
+          <i class="fa-solid fa-xmark text-sm"></i>
+        </button>
+      </div>
+
+      <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1 font-mono">
+        <div class="flex justify-between"><span class="text-slate-500">Tổng nợ gốc:</span> <strong x-text="formatVND(debtPartialForm.totalAmount)"></strong></div>
+        <div class="flex justify-between"><span class="text-slate-500">Đã thanh toán:</span> <strong class="text-emerald-700" x-text="formatVND(debtPartialForm.paidAmount)"></strong></div>
+        <div class="flex justify-between pt-1 border-t border-slate-200"><span class="text-slate-700 font-bold">Còn lại:</span> <strong class="text-rose-600" x-text="formatVND(debtPartialForm.remainingAmount)"></strong></div>
+      </div>
+
+      <form @submit.prevent="submitDebtPartialPayment()" class="space-y-3.5" novalidate>
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1"
+                 x-text="debtPartialForm.type === 'receivable' ? 'Số tiền thu đợt này (đ)' : 'Số tiền trả đợt này (đ)'"></label>
+          <input type="number" step="any" x-model.number="debtPartialForm.payAmount" required placeholder="VD: 2000000"
+                 class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono focus:ring-2 focus:ring-amber-500 focus:outline-none">
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Ngày thực hiện</label>
+            <input type="date" x-model="debtPartialForm.date" required
+                   class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Tài khoản NH</label>
+            <select x-model="debtPartialForm.accountName"
+                    class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
+              <template x-for="acc in (dashboard.accounts?.list || [])" :key="acc._id">
+                <option :value="acc.name" x-text="(acc.isLockedVault ? '🔒 ' : '') + acc.name"></option>
+              </template>
+              <option value="">-- Không trừ/cộng NH --</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Ghi chú đợt này</label>
+          <input type="text" x-model="debtPartialForm.note" placeholder="VD: Trả đợt 1 sau lương T12..."
+                 class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
+        </div>
+
+        <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
+          <button type="button" @click="modals.debtPartial = false"
+                  class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50">Hủy</button>
+          <button type="submit" :disabled="debtPartialForm.loading"
+                  class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition disabled:opacity-50"
+                  x-text="debtPartialForm.loading ? 'Đang xử lý...' : (debtPartialForm.type === 'receivable' ? 'Xác Nhận Thu 1 Phần' : 'Xác Nhận Trả 1 Phần')"></button>
         </div>
       </form>
     </div>
