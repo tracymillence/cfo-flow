@@ -34,6 +34,20 @@ function normalizeMemberName(name) {
   return name.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
 }
 
+function isOwnerMemberClient(memberOrName, personKey = '') {
+  if (!memberOrName && !personKey) return false;
+  if (typeof memberOrName === 'object' && memberOrName !== null) {
+    if (memberOrName.isOwner) return true;
+    return isOwnerMemberClient(memberOrName.name || memberOrName.personName || '', memberOrName.personKey || '');
+  }
+  const rawName = String(memberOrName || '').trim().toLowerCase();
+  const normName = normalizeMemberName(rawName);
+  const normKey = normalizeMemberName(personKey || '');
+  if (normName === 'toi' || normKey === 'toi') return true;
+  if (/\(\s*(tôi|toi|chủ sổ|chu so|me|owner)\s*\)/i.test(rawName)) return true;
+  return false;
+}
+
 function getMemberLookupKeysClient(group, personKey, name) {
   const keys = new Set();
   const g = group || 'work';
@@ -1142,13 +1156,13 @@ function cashFlowApp() {
         if (oA !== oB) return oA - oB;
         return (a.name || '').localeCompare(b.name || '', 'vi');
       });
-      if (this.memberFilter === 'surplus') return list.filter(m => m.currentBalance >= 0);
-      if (this.memberFilter === 'debt') return list.filter(m => m.currentBalance < 0);
+      if (this.memberFilter === 'surplus') return list.filter(m => !m.isOwner && m.currentBalance > 0);
+      if (this.memberFilter === 'debt') return list.filter(m => !m.isOwner && m.currentBalance < 0);
       return list;
     },
 
     get diningTotalOpening() {
-      return (this.filteredMembers || []).reduce((sum, m) => sum + (m.openingBalance || 0), 0);
+      return (this.filteredMembers || []).reduce((sum, m) => sum + (m.isOwner ? 0 : (m.openingBalance || 0)), 0);
     },
     get diningTotalTopups() {
       return (this.filteredMembers || []).reduce((sum, m) => sum + (m.topups || 0), 0);
@@ -1160,13 +1174,13 @@ function cashFlowApp() {
       return (this.filteredMembers || []).reduce((sum, m) => sum + (m.eaten || 0), 0);
     },
     get diningTotalCurrentBalance() {
-      return (this.filteredMembers || []).reduce((sum, m) => sum + (m.currentBalance || 0), 0);
+      return (this.filteredMembers || []).reduce((sum, m) => sum + (m.isOwner ? 0 : (m.currentBalance || 0)), 0);
     },
 
-    // Danh sách thành viên xuất hiện ở cả 2 sổ (Ăn nhóm & Gia đình)
+    // Danh sách thành viên xuất hiện ở cả 2 sổ (Ăn nhóm & Gia đình) - loại trừ Chủ sổ
     get dualGroupMembers() {
-      const workMembers = this.dashboard.card4_dining?.work?.members || [];
-      const familyMembers = this.dashboard.card4_dining?.family?.members || [];
+      const workMembers = (this.dashboard.card4_dining?.work?.members || []).filter(m => !m.isOwner && !isOwnerMemberClient(m));
+      const familyMembers = (this.dashboard.card4_dining?.family?.members || []).filter(m => !m.isOwner && !isOwnerMemberClient(m));
       const result = [];
       workMembers.forEach(wm => {
         const norm = normalizeMemberName(wm.name);
@@ -2656,6 +2670,37 @@ function cashFlowApp() {
       this.modals.diningBill = true;
     },
 
+    get currentBillOwnerLabel() {
+      const cat = this.diningBillForm.category;
+      const allMembers = this.dashboard.card4_dining?.allMembers || [];
+      const ownerMember = allMembers.find(m =>
+        (cat === 'family' ? m.group === 'family' : m.group !== 'family') &&
+        (m.isOwner || isOwnerMemberClient(m))
+      );
+      if (ownerMember) return `👑 ${ownerMember.name} — Chủ sổ`;
+      return '👤 Tôi (Chủ sổ)';
+    },
+
+    get billSplitSummary() {
+      const total = Number(this.diningBillForm.totalBill) || 0;
+      const selected = (this.diningBillForm.participants || []).filter(p => p.selected);
+      const othersSum = selected.reduce((sum, p) => sum + (Number(p.customAmount) || 0), 0);
+      const myShare = this.diningBillForm.includeMe ? (Number(this.diningBillForm.myShare) || 0) : 0;
+      const allocated = othersSum + myShare;
+      const diff = total - allocated;
+      const participantCount = selected.length + (this.diningBillForm.includeMe ? 1 : 0);
+      return {
+        total,
+        othersSum,
+        myShare,
+        allocated,
+        diff,
+        participantCount,
+        isOver: othersSum > total + 0.5 || allocated > total + 0.5,
+        isExact: total > 0 && participantCount > 0 && Math.abs(diff) <= 1
+      };
+    },
+
     populateBillParticipants(existingSplits = null) {
       const cat = this.diningBillForm.category;
       const allMembers = [...(this.dashboard.card4_dining.allMembers || [])];
@@ -2665,23 +2710,36 @@ function cashFlowApp() {
         if (oA !== oB) return oA - oB;
         return (a.name || '').localeCompare(b.name || '', 'vi');
       });
-      const relevantMembers = allMembers.filter(m => cat === 'family' ? m.group === 'family' : m.group !== 'family');
+      // QUAN TRỌNG: Loại bỏ bản ghi Chủ sổ (như "Thuý (tôi)") khỏi danh sách thành viên khác
+      // để tránh lỗi trùng 2 bản thể ("Tôi" + "Thuý (tôi)") làm chia nhầm thành 7 suất thay vì 6 suất!
+      const relevantMembers = allMembers.filter(m =>
+        (cat === 'family' ? m.group === 'family' : m.group !== 'family') &&
+        !m.isOwner && !isOwnerMemberClient(m)
+      );
 
       this.diningBillForm.participants = relevantMembers.map(m => {
         let selected = true;
         let customAmount = 0;
 
         if (existingSplits && existingSplits.length > 0) {
-          const match = existingSplits.find(sp => sp.personKey === m.personKey || sp.personName.toLowerCase() === m.name.toLowerCase());
+          const match = existingSplits.find(sp =>
+            !sp.isMe && !isOwnerMemberClient(sp.personName, sp.personKey) && (
+              (m._id && sp.memberId && String(sp.memberId) === String(m._id)) ||
+              (m.id && sp.memberId && String(sp.memberId) === String(m.id)) ||
+              normalizeMemberName(sp.personKey) === normalizeMemberName(m.personKey) ||
+              normalizeMemberName(sp.personName) === normalizeMemberName(m.name)
+            )
+          );
           if (match) {
             selected = true;
-            customAmount = match.amount || 0;
+            customAmount = Number(match.amount) || 0;
           } else {
             selected = false;
           }
         }
 
         return {
+          memberId: m._id || m.id || null,
           personKey: m.personKey,
           name: m.name,
           selected,
@@ -2702,28 +2760,43 @@ function cashFlowApp() {
     },
 
     recalculateBillSplits() {
-      const total = Number(this.diningBillForm.totalBill) || 0;
+      const total = Math.max(0, Number(this.diningBillForm.totalBill) || 0);
       const selected = this.diningBillForm.participants.filter(p => p.selected);
       const totalCount = selected.length + (this.diningBillForm.includeMe ? 1 : 0);
 
       if (this.diningBillForm.splitMode === 'equal') {
         if (totalCount > 0) {
-          const share = Math.round(total / totalCount);
-          selected.forEach(p => p.customAmount = share);
-          this.diningBillForm.myShare = this.diningBillForm.includeMe ? (total - share * selected.length) : 0;
+          // Bảo toàn tổng tiền tuyệt đối (không mất / không dư dù 1đ)
+          const baseShare = Math.floor(total / totalCount);
+          const remainder = Math.round(total - baseShare * totalCount);
+          if (this.diningBillForm.includeMe) {
+            selected.forEach(p => p.customAmount = baseShare);
+            this.diningBillForm.myShare = baseShare + remainder;
+          } else {
+            selected.forEach((p, idx) => {
+              p.customAmount = baseShare + (idx < remainder ? 1 : 0);
+            });
+            this.diningBillForm.myShare = 0;
+          }
         } else {
           this.diningBillForm.myShare = 0;
         }
       } else {
-        // Custom split: My share is remainder of total - sum(selected participants)
+        // Custom split: Nếu có tham gia Chủ sổ, phần Chủ sổ là phần dư còn lại; nếu không tham gia, myShare = 0
         const othersSum = selected.reduce((sum, p) => sum + (Number(p.customAmount) || 0), 0);
-        this.diningBillForm.myShare = Math.max(0, total - othersSum);
+        this.diningBillForm.myShare = this.diningBillForm.includeMe ? Math.max(0, total - othersSum) : 0;
       }
     },
 
     editDiningBill(bill) {
       this.editingDiningId = bill._id;
       const cat = bill.category || 'work';
+      const effectiveOwnerShare = bill.effectiveMyShare !== undefined
+        ? (Number(bill.effectiveMyShare) || 0)
+        : (Number(bill.myShare) || 0);
+      const hasOwnerParticipation = effectiveOwnerShare > 0 || (bill.splits || []).some(
+        sp => (sp.isMe || isOwnerMemberClient(sp.personName, sp.personKey)) && (Number(sp.amount) || 0) > 0
+      );
 
       this.diningBillForm = {
         category: cat,
@@ -2734,8 +2807,8 @@ function cashFlowApp() {
         deductFromAccount: bill.deductFromAccount !== false,
         deductWeeklyLimit: bill.deductWeeklyLimit !== false,
         splitMode: bill.splitMode || 'equal',
-        includeMe: (bill.splits || []).some(sp => sp.isMe),
-        myShare: bill.myShare || 0,
+        includeMe: hasOwnerParticipation,
+        myShare: effectiveOwnerShare,
         participants: [],
         notes: bill.notes || ''
       };
@@ -2748,6 +2821,12 @@ function cashFlowApp() {
     copyDiningBill(bill) {
       this.editingDiningId = null;
       const cat = bill.category || 'work';
+      const effectiveOwnerShare = bill.effectiveMyShare !== undefined
+        ? (Number(bill.effectiveMyShare) || 0)
+        : (Number(bill.myShare) || 0);
+      const hasOwnerParticipation = effectiveOwnerShare > 0 || (bill.splits || []).some(
+        sp => (sp.isMe || isOwnerMemberClient(sp.personName, sp.personKey)) && (Number(sp.amount) || 0) > 0
+      );
 
       this.diningBillForm = {
         category: cat,
@@ -2758,8 +2837,8 @@ function cashFlowApp() {
         deductFromAccount: true,
         deductWeeklyLimit: bill.deductWeeklyLimit !== false,
         splitMode: bill.splitMode || 'equal',
-        includeMe: (bill.splits || []).some(sp => sp.isMe),
-        myShare: bill.myShare || 0,
+        includeMe: hasOwnerParticipation,
+        myShare: effectiveOwnerShare,
         participants: [],
         notes: bill.notes || ''
       };
@@ -2772,14 +2851,34 @@ function cashFlowApp() {
 
     async submitDiningBill() {
       try {
+        this.recalculateBillSplits();
+        const summary = this.billSplitSummary;
+        if (summary.total <= 0) {
+          this.notify('Tổng hóa đơn phải lớn hơn 0đ!', 'error');
+          return;
+        }
+        if (summary.participantCount === 0) {
+          this.notify('Vui lòng chọn ít nhất 1 người tham gia hóa đơn!', 'error');
+          return;
+        }
+        if (summary.isOver) {
+          this.notify(`Tổng tiền chia cho mọi người (${this.formatVND(summary.othersSum)}) đang vượt quá Tổng hóa đơn (${this.formatVND(summary.total)})!`, 'error');
+          return;
+        }
+        if (!summary.isExact) {
+          this.notify(`Tổng tiền chia (${this.formatVND(summary.allocated)}) chưa khớp Tổng hóa đơn (${this.formatVND(summary.total)}). Còn lệch ${this.formatVND(Math.abs(summary.diff))}!`, 'error');
+          return;
+        }
+
         const splits = [];
         const cat = this.diningBillForm.category;
+        const finalMyShare = this.diningBillForm.includeMe ? (Number(this.diningBillForm.myShare) || 0) : 0;
 
-        if (this.diningBillForm.includeMe) {
+        if (this.diningBillForm.includeMe && finalMyShare > 0) {
           splits.push({
             personKey: 'toi',
             personName: 'Tôi',
-            amount: Number(this.diningBillForm.myShare) || 0,
+            amount: finalMyShare,
             paid: true,
             isMe: true,
             group: cat
@@ -2790,6 +2889,7 @@ function cashFlowApp() {
           .filter(p => p.selected)
           .forEach(p => {
             splits.push({
+              memberId: p.memberId || undefined,
               personKey: p.personKey,
               personName: p.name,
               amount: Number(p.customAmount) || 0,
@@ -2804,7 +2904,7 @@ function cashFlowApp() {
           mealTitle: this.diningBillForm.mealTitle,
           category: cat,
           totalBill: Number(this.diningBillForm.totalBill) || 0,
-          myShare: Number(this.diningBillForm.myShare) || 0,
+          myShare: finalMyShare,
           splitMode: this.diningBillForm.splitMode,
           splits,
           paidAccount: this.diningBillForm.paidAccount,
@@ -3254,8 +3354,43 @@ function cashFlowApp() {
         }
       });
 
-      // 3. Các bữa ăn đã tham gia (Ăn -)
+      // 3. Các bữa ăn / hóa đơn đã tham gia (Ăn -)
+      const memberIsOwner = Boolean(member.isOwner) || isOwnerMemberClient(member);
       allBills.forEach(b => {
+        if (memberIsOwner) {
+          // Với Chủ sổ: hợp nhất myShare + các split cũ gắn tên Chủ sổ thành 1 dòng chuẩn duy nhất cho mỗi hóa đơn
+          let legacyAmt = 0;
+          (b.splits || []).forEach(sp => {
+            if (sp.isMe || normalizeMemberName(sp.personName) === 'toi') return;
+            const spKeys = getMemberLookupKeysClient(b.category || 'work', sp.personKey, sp.personName);
+            const isMatch = spKeys.some(k => mKeys.has(k)) || isOwnerMemberClient(sp.personName, sp.personKey);
+            if (isMatch) legacyAmt += (Number(sp.amount) || 0);
+          });
+          const ownerTotal = b.effectiveMyShare !== undefined
+            ? (Number(b.effectiveMyShare) || 0)
+            : ((Number(b.myShare) || 0) + legacyAmt);
+          if (ownerTotal > 0) {
+            events.push({
+              id: b._id + '_owner',
+              rawId: String(b._id || ''),
+              billId: b._id,
+              date: b.date,
+              isoDate: b.date || (b.createdAt ? String(b.createdAt).slice(0, 10) : '1970-01-01'),
+              createdAt: b.createdAt || b.updatedAt || '',
+              type: 'meal',
+              typeLabel: '👑 Phần chi Chủ sổ (Đã tự trả)',
+              title: b.mealTitle || 'Chi tiêu chung',
+              amount: ownerTotal,
+              direction: 'out',
+              note: b.hasDuplicateOwnerSplit
+                ? '⚠️ Hóa đơn cũ bị chia trùng 2 suất Chủ sổ — bấm Sửa hóa đơn để chia lại đúng số người'
+                : (b.notes || (b.category === 'family' ? 'Quỹ Gia Đình' : 'Quỹ Ăn Nhóm')),
+              accountName: b.paidAccount || ''
+            });
+          }
+          return;
+        }
+
         (b.splits || []).forEach(sp => {
           if (sp.isMe || normalizeMemberName(sp.personName) === 'toi') return;
           const spKeys = getMemberLookupKeysClient(b.category || 'work', sp.personKey, sp.personName);
@@ -3270,7 +3405,7 @@ function cashFlowApp() {
               isoDate: b.date || (b.createdAt ? String(b.createdAt).slice(0, 10) : '1970-01-01'),
               createdAt: b.createdAt || b.updatedAt || '',
               type: 'meal',
-              typeLabel: '🍜 Tiền ăn bữa trưa',
+              typeLabel: b.category === 'family' ? '🏠 Chi tiêu gia đình' : '🍜 Tiền ăn bữa trưa',
               title: b.mealTitle || 'Bữa ăn chung',
               amount: sp.amount || 0,
               direction: 'out',
@@ -3829,6 +3964,8 @@ function cashFlowApp() {
           totalDebtReceivable: this.projectionHealth.operands?.totalDebtReceivable || 0,
           collectibleDebtReceivable: this.projectionHealth.operands?.collectibleDebtReceivable || 0,
           badDebtCount: this.projectionHealth.operands?.badDebtCount || 0,
+          debtCount: this.projectionHealth.operands?.debtCount ?? this.dashboard?.card4_dining?.combined?.debtCount ?? 0,
+          surplusCount: this.projectionHealth.operands?.surplusCount ?? this.dashboard?.card4_dining?.combined?.surplusCount ?? 0,
           projectedBalance: this.projectionHealth.totalHealth ?? this.projectionHealth.projectedBalance ?? 0,
           totalHealth: this.projectionHealth.totalHealth ?? 0,
           isDeficit: Boolean(this.projectionHealth.isDeficit),
@@ -3850,6 +3987,8 @@ function cashFlowApp() {
         supplierDebt,
         diningReceivable,
         diningPayable,
+        debtCount: this.dashboard?.card4_dining?.combined?.debtCount || 0,
+        surplusCount: this.dashboard?.card4_dining?.combined?.surplusCount || 0,
         totalUpcomingIncome: 0,
         totalUpcomingExpense: 0,
         projectedBalance,

@@ -424,7 +424,7 @@ async function seedDefaultData(force = false) {
         { personKey: 'thịnh', name: 'Thịnh', group: 'family', openingBalance: 0 },
         { personKey: 'long', name: 'Long', group: 'family', openingBalance: 0 },
         { personKey: 'hải', name: 'Hải', group: 'family', openingBalance: 0 },
-        { personKey: 'thuy', name: 'Thuý (tôi)', group: 'family', openingBalance: 0 },
+        { personKey: 'thuy', name: 'Thuý (tôi)', group: 'family', openingBalance: 0, isOwner: true },
         { personKey: 'bao', name: 'Bảo (người yêu tôi)', group: 'family', openingBalance: 0 }
       ]);
     }
@@ -709,6 +709,47 @@ function getMemberLookupKeys(group, personKey, name) {
   return Array.from(keys).filter(k => !k.endsWith('_'));
 }
 
+// Nhận diện chính xác Chủ sổ (không được tính là khách nợ / người chuyển trước)
+// Hỗ trợ cả cờ isOwner trong DB lẫn nhãn tên như "Thuý (tôi)", "Thúy (tôi)", "Tôi"
+// Lưu ý: KHÔNG khớp nhầm với "Bảo (người yêu tôi)" nhờ kiểm tra chính xác nội dung trong ngoặc.
+function isOwnerIdentity(name = '', personKey = '', isOwnerFlag = false) {
+  if (isOwnerFlag) return true;
+  const rawName = String(name || '').trim().toLowerCase();
+  const normName = normalizeKey(rawName);
+  const normKey = normalizeKey(personKey || '');
+  if (normName === 'toi' || normKey === 'toi') return true;
+  if (/\(\s*(tôi|toi|chủ sổ|chu so|me|owner)\s*\)/i.test(rawName)) return true;
+  return false;
+}
+
+// Tính phần chi thực sự của Chủ sổ trong 1 hóa đơn (bao gồm myShare + các split cũ lỡ gắn tên Chủ sổ như "Thuý (tôi)")
+function getBillOwnerShareBreakdown(bill, ownerMemberIdSet = null) {
+  const baseMyShare = Number(bill?.myShare) || 0;
+  let legacyOwnerSplitAmount = 0;
+  let hasMeSplit = false;
+  let hasLegacyOwnerSplit = false;
+
+  (bill?.splits || []).forEach(sp => {
+    const amt = Number(sp.amount) || 0;
+    if (sp.isMe || normalizeKey(sp.personName) === 'toi') {
+      if (amt > 0) hasMeSplit = true;
+      return;
+    }
+    const idMatched = sp.memberId && ownerMemberIdSet && ownerMemberIdSet.has(sp.memberId.toString());
+    if (idMatched || isOwnerIdentity(sp.personName, sp.personKey, false)) {
+      legacyOwnerSplitAmount += amt;
+      if (amt > 0) hasLegacyOwnerSplit = true;
+    }
+  });
+
+  return {
+    baseMyShare,
+    legacyOwnerSplitAmount,
+    effectiveMyShare: safeMath.add(baseMyShare, legacyOwnerSplitAmount),
+    hasDuplicateOwnerSplit: (baseMyShare > 0 || hasMeSplit) && hasLegacyOwnerSplit
+  };
+}
+
 // Helper calculation engine for Dining Groups (Work vs Family)
 function calculateDiningGroup(bills, settlements, members) {
   const billPaidTotal = bills.reduce((sum, b) => sum + (b.totalBill || 0), 0);
@@ -718,38 +759,40 @@ function calculateDiningGroup(bills, settlements, members) {
   const totalBorrowed = settlements
     .filter(s => s.direction === 'out')
     .reduce((sum, s) => sum + (s.amount || 0), 0);
-  const myShareTotal = bills.reduce((sum, b) => sum + (b.myShare || 0), 0);
-
-  let colleaguesEatenTotal = 0;
-  bills.forEach(b => {
-    b.splits.forEach(sp => {
-      if (!sp.isMe && normalizeKey(sp.personName) !== 'toi') {
-        colleaguesEatenTotal += (sp.amount || 0);
-      }
-    });
-  });
 
   const memberObjList = [];
   const memberKeyMap = new Map();
+  const ownerMemberByGroup = new Map();
+  const ownerMemberIdSet = new Set();
 
   members.forEach(m => {
     const rawKey = normalizeKey(m.personKey || m.name);
+    const isOwner = isOwnerIdentity(m.name, m.personKey, Boolean(m.isOwner));
+    const group = m.group || 'work';
     const memberObj = {
       id: m._id,
       personKey: rawKey,
       name: m.name,
-      group: m.group || 'work',
+      group,
+      isOwner,
       openingBalance: m.openingBalance || 0,
-      isBadDebt: Boolean(m.isBadDebt), // Nợ dài hạn / khó đòi
+      isBadDebt: isOwner ? false : Boolean(m.isBadDebt), // Chủ sổ không bao giờ là nợ xấu
       phone: m.phone || '',
       note: m.note || '',
       topups: 0,
       borrowed: 0,
       eaten: 0,
       mealCount: 0,
-      currentBalance: m.openingBalance || 0
+      currentBalance: isOwner ? 0 : (m.openingBalance || 0)
     };
     memberObjList.push(memberObj);
+
+    if (isOwner) {
+      if (m._id) ownerMemberIdSet.add(m._id.toString());
+      if (!ownerMemberByGroup.has(group)) {
+        ownerMemberByGroup.set(group, memberObj);
+      }
+    }
 
     // Đăng ký cả ObjectId chuẩn
     if (m._id) {
@@ -778,22 +821,36 @@ function calculateDiningGroup(bills, settlements, members) {
     if (matchedMember) {
       if (s.direction === 'in') {
         matchedMember.topups += (s.amount || 0);
-        matchedMember.currentBalance += (s.amount || 0);
+        if (!matchedMember.isOwner) matchedMember.currentBalance += (s.amount || 0);
       } else if (s.direction === 'out') {
         matchedMember.borrowed += (s.amount || 0);
-        matchedMember.currentBalance -= (s.amount || 0);
+        if (!matchedMember.isOwner) matchedMember.currentBalance -= (s.amount || 0);
       }
     }
   });
 
-  bills.forEach(b => {
-    b.splits.forEach(sp => {
-      if (sp.isMe || normalizeKey(sp.personName) === 'toi') return;
+  let myShareTotal = 0;
+  let colleaguesEatenTotal = 0;
+
+  const enrichedBills = bills.map(b => {
+    const billGroup = b.category || 'work';
+    const baseMyShare = Number(b.myShare) || 0;
+    let legacyOwnerSplitAmount = 0;
+    let hasMeSplit = false;
+    let hasLegacyOwnerSplit = false;
+
+    (b.splits || []).forEach(sp => {
+      const spAmt = Number(sp.amount) || 0;
+      if (sp.isMe || normalizeKey(sp.personName) === 'toi') {
+        if (spAmt > 0) hasMeSplit = true;
+        return;
+      }
+
       let matchedMember = null;
       if (sp.memberId && memberKeyMap.has(sp.memberId.toString())) {
         matchedMember = memberKeyMap.get(sp.memberId.toString());
       } else {
-        const spKeys = getMemberLookupKeys(b.category, sp.personKey, sp.personName);
+        const spKeys = getMemberLookupKeys(billGroup, sp.personKey, sp.personName);
         for (const k of spKeys) {
           if (memberKeyMap.has(k)) {
             matchedMember = memberKeyMap.get(k);
@@ -801,12 +858,38 @@ function calculateDiningGroup(bills, settlements, members) {
           }
         }
       }
+
+      const spIsOwner = (matchedMember && matchedMember.isOwner) || isOwnerIdentity(sp.personName, sp.personKey, false);
+      if (spIsOwner) {
+        // Phần chi lỡ gắn vào thành viên Chủ sổ (VD: "Thuý (tôi)") -> hợp nhất vào Phần Chi Chủ Sổ, KHÔNG tạo nợ ảo
+        legacyOwnerSplitAmount += spAmt;
+        if (spAmt > 0) hasLegacyOwnerSplit = true;
+        return;
+      }
+
+      colleaguesEatenTotal += spAmt;
       if (matchedMember) {
-        matchedMember.eaten += (sp.amount || 0);
+        matchedMember.eaten += spAmt;
         matchedMember.mealCount += 1;
-        matchedMember.currentBalance -= (sp.amount || 0);
+        matchedMember.currentBalance -= spAmt;
       }
     });
+
+    const effectiveMyShare = safeMath.add(baseMyShare, legacyOwnerSplitAmount);
+    myShareTotal = safeMath.add(myShareTotal, effectiveMyShare);
+
+    // Nếu nhóm này có dòng đại diện Chủ sổ (như "Thuý (tôi)" ở Quỹ Gia Đình), phản ánh tổng phần chi thực tế của Chủ sổ (đã tự trả từ TK, công nợ = 0đ)
+    const groupOwner = ownerMemberByGroup.get(billGroup);
+    if (groupOwner && effectiveMyShare > 0) {
+      groupOwner.eaten = safeMath.add(groupOwner.eaten, effectiveMyShare);
+      groupOwner.mealCount += 1;
+    }
+
+    return {
+      ...b,
+      effectiveMyShare,
+      hasDuplicateOwnerSplit: (baseMyShare > 0 || hasMeSplit) && hasLegacyOwnerSplit
+    };
   });
 
   const membersList = memberObjList.sort((a, b) => {
@@ -815,12 +898,16 @@ function calculateDiningGroup(bills, settlements, members) {
     if (oA !== oB) return oA - oB;
     return a.name.localeCompare(b.name, 'vi');
   });
-  const surplusMembers = membersList.filter(m => m.currentBalance >= 0);
-  const debtMembers = membersList.filter(m => m.currentBalance < 0);
+
+  // CHUẨN KẾ TOÁN: Loại trừ tuyệt đối Chủ sổ (isOwner) khỏi Công nợ Phải thu (Nợ tôi) và Phải trả (Dư quỹ)
+  // Đồng thời chỉ đếm surplusCount với người có số dư dương > 0 (tránh đếm người đã hòa 0đ là "chuyển trước")
+  const nonOwnerMembers = membersList.filter(m => !m.isOwner);
+  const surplusMembers = nonOwnerMembers.filter(m => m.currentBalance > 0);
+  const debtMembers = nonOwnerMembers.filter(m => m.currentBalance < 0);
   const totalSurplusFund = surplusMembers.reduce((sum, m) => sum + m.currentBalance, 0);
   const totalDebtReceivable = Math.abs(debtMembers.reduce((sum, m) => sum + m.currentBalance, 0));
 
-  // Phân loại nợ dài hạn / khó đòi vs Nợ thu hồi được (cho Hub 2)
+  // Phân loại nợ dài hạn / khó đòi vs Nợ thu hồi được (cho Hub 2 & Hub 3)
   const badDebtMembers = debtMembers.filter(m => m.isBadDebt);
   const collectibleDebtMembers = debtMembers.filter(m => !m.isBadDebt);
   const totalBadDebtReceivable = Math.abs(badDebtMembers.reduce((sum, m) => sum + m.currentBalance, 0));
@@ -828,7 +915,7 @@ function calculateDiningGroup(bills, settlements, members) {
 
   return {
     billPaidTotal,
-    billCount: bills.length,
+    billCount: enrichedBills.length,
     totalTopups,
     topupCount: settlements.length,
     totalBorrowed,
@@ -843,7 +930,7 @@ function calculateDiningGroup(bills, settlements, members) {
     totalCollectibleDebtReceivable,
     collectibleDebtCount: collectibleDebtMembers.length,
     members: membersList,
-    bills,
+    bills: enrichedBills,
     settlements
   };
 }
@@ -1288,10 +1375,17 @@ app.get('/api/dashboard', authenticateToken, async (req, res) => {
     // --- 4. HẠN MỨC TIÊU TUẦN ---
     const { startStr: currentWeekStartStr, endStr: currentWeekEndStr } = getVietnamWeekRange();
 
+    // Tập hợp ID của các bản ghi đại diện Chủ sổ để tính đúng phần chi Chủ sổ (kể cả hóa đơn cũ)
+    const ownerMemberIdSet = new Set(
+      diningMembers
+        .filter(m => isOwnerIdentity(m.name, m.personKey, Boolean(m.isOwner)))
+        .map(m => String(m._id))
+    );
+
     // Phần ăn cá nhân của tôi trong tuần này có deductWeeklyLimit !== false
     const myDiningShareWeekly = diningBills
       .filter(b => b.deductWeeklyLimit !== false && b.date >= currentWeekStartStr && b.date <= currentWeekEndStr)
-      .reduce((sum, b) => sum + (b.myShare || 0), 0);
+      .reduce((sum, b) => safeMath.add(sum, getBillOwnerShareBreakdown(b, ownerMemberIdSet).effectiveMyShare), 0);
 
     // Tính toán chi tiêu cá nhân Hub 4 và hoàn tiền theo múi giờ Việt Nam (Asia/Ho_Chi_Minh) qua MongoDB aggregation
     const speedometerData = await calculateWeeklySpeedometerAgg();
@@ -2387,7 +2481,10 @@ async function calculateProjectionHealth(range = 'all', customStart = null, cust
       totalDebtReceivable,
       collectibleDebtReceivable,
       badDebtReceivable,
-      badDebtCount: combinedStats.badDebtCount || 0
+      badDebtCount: combinedStats.badDebtCount || 0,
+      debtCount: isShortTermFilter ? (combinedStats.collectibleDebtCount || 0) : (combinedStats.debtCount || 0),
+      totalDebtCount: combinedStats.debtCount || 0,
+      surplusCount: combinedStats.surplusCount || 0
     },
     totalHealth,
     projectedBalance: totalHealth,
@@ -3601,6 +3698,100 @@ app.delete('/api/service-orders/:id', authenticateToken, requireAnyPermission('m
   }
 });
 
+// Helper chuẩn hóa & kiểm toán chia tiền hóa đơn:
+// 1) Hợp nhất mọi split gắn tên Chủ sổ (VD: "Thuý (tôi)") vào 1 bản thể duy nhất (myShare / Tôi) -> chống chia trùng 2 suất
+// 2) Đảm bảo phương trình bảo toàn: myShare + sum(otherSplits) === totalBill (không lệch dù 1 đồng)
+async function normalizeAndValidateDiningBillSplits(rawSplits, rawMyShare, numTotal, targetCat) {
+  if (!Number.isFinite(numTotal) || numTotal <= 0) {
+    const err = new Error('Tổng hóa đơn phải lớn hơn 0đ');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const groupMembers = await DiningMember.find({ group: targetCat }).lean();
+  const memberById = new Map();
+  const memberByKey = new Map();
+  groupMembers.forEach(m => {
+    memberById.set(String(m._id), m);
+    getMemberLookupKeys(targetCat, m.personKey, m.name).forEach(k => memberByKey.set(k, m));
+  });
+
+  const inputSplits = Array.isArray(rawSplits) ? rawSplits : [];
+  let normalizedMyShare = Math.max(0, Number(rawMyShare) || 0);
+  const otherSplits = [];
+
+  for (const rawSp of inputSplits) {
+    const sp = { ...rawSp };
+    const amt = Math.max(0, Number(sp.amount) || 0);
+    if (sp.isMe || normalizeKey(sp.personName) === 'toi') {
+      continue;
+    }
+
+    let matchedMember = null;
+    if (sp.memberId && memberById.has(String(sp.memberId))) {
+      matchedMember = memberById.get(String(sp.memberId));
+    } else if (sp.personName || sp.personKey) {
+      const spKeys = getMemberLookupKeys(targetCat, sp.personKey, sp.personName);
+      for (const k of spKeys) {
+        if (memberByKey.has(k)) {
+          matchedMember = memberByKey.get(k);
+          break;
+        }
+      }
+    }
+
+    if (matchedMember && !sp.memberId) {
+      sp.memberId = matchedMember._id;
+    }
+
+    const spIsOwner = (matchedMember && isOwnerIdentity(matchedMember.name, matchedMember.personKey, Boolean(matchedMember.isOwner)))
+      || isOwnerIdentity(sp.personName, sp.personKey, false);
+
+    if (spIsOwner) {
+      // Hợp nhất vào phần Chủ sổ để không bao giờ tạo nợ ảo hay trùng suất
+      normalizedMyShare = safeMath.add(normalizedMyShare, amt);
+      continue;
+    }
+
+    otherSplits.push({
+      ...sp,
+      amount: amt,
+      isMe: false,
+      group: targetCat
+    });
+  }
+
+  const formattedSplits = [];
+  if (normalizedMyShare > 0) {
+    formattedSplits.push({
+      personKey: 'toi',
+      personName: 'Tôi',
+      amount: normalizedMyShare,
+      paid: true,
+      isMe: true,
+      group: targetCat
+    });
+  }
+  formattedSplits.push(...otherSplits);
+
+  if (formattedSplits.length > 0) {
+    const othersSum = otherSplits.reduce((s, sp) => safeMath.add(s, sp.amount), 0);
+    const totalAllocated = safeMath.add(normalizedMyShare, othersSum);
+    if (Math.abs(totalAllocated - numTotal) > 1) {
+      const err = new Error(
+        `Tổng tiền chia (${Math.round(totalAllocated).toLocaleString('vi-VN')}đ) không khớp Tổng hóa đơn (${Math.round(numTotal).toLocaleString('vi-VN')}đ). Vui lòng kiểm tra lại số tiền chia!`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  return {
+    normalizedMyShare,
+    formattedSplits
+  };
+}
+
 // ==================== 6. BỮA ĂN NHÓM & QUỸ GIA ĐÌNH CRUD ====================
 app.post('/api/dining/bill', authenticateToken, async (req, res) => {
   try {
@@ -3627,21 +3818,19 @@ app.post('/api/dining/bill', authenticateToken, async (req, res) => {
     const numTotal = Number(totalBill) || 0;
     const shouldDeduct = deductFromAccount !== false;
 
-    // ISSUE 3: Chuẩn hóa gán memberId cho từng người trong split nếu có
-    let formattedSplits = Array.isArray(splits) ? [...splits] : [];
-    for (const sp of formattedSplits) {
-      if (!sp.memberId && sp.personName) {
-        const m = await DiningMember.findOne({ group: targetCat, personKey: normalizeKey(sp.personName) }).lean();
-        if (m) sp.memberId = m._id;
-      }
-    }
+    const { normalizedMyShare, formattedSplits } = await normalizeAndValidateDiningBillSplits(
+      splits,
+      myShare,
+      numTotal,
+      targetCat
+    );
 
     const bill = await DiningLedger.create({
       date: date || new Date().toISOString().slice(0, 10),
       mealTitle: mealTitle || 'Bữa ăn nhóm',
       category: targetCat,
       totalBill: numTotal,
-      myShare: Number(myShare) || 0,
+      myShare: normalizedMyShare,
       splitMode: splitMode || 'equal',
       splits: formattedSplits,
       paidAccount: paidAccount || 'Vietcombank',
@@ -3672,11 +3861,6 @@ app.put('/api/dining/bill/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ success: false, message: `Bạn không có quyền quản lý ${targetCat === 'family' ? 'Quỹ Gia Đình' : 'Quỹ Ăn Nhóm'}` });
     }
 
-    // Hoàn tác số tiền cũ
-    if (oldBill.deductFromAccount && oldBill.paidAccount && oldBill.totalBill > 0) {
-      await adjustAccountBalance(oldBill.paidAccount, oldBill.totalBill);
-    }
-
     const {
       date,
       mealTitle,
@@ -3694,20 +3878,24 @@ app.put('/api/dining/bill/:id', authenticateToken, async (req, res) => {
     const numTotal = Number(totalBill) || 0;
     const shouldDeduct = deductFromAccount !== false;
 
-    // ISSUE 3: Chuẩn hóa gán memberId
-    let formattedSplits = Array.isArray(splits) ? [...splits] : (oldBill.splits || []);
-    for (const sp of formattedSplits) {
-      if (!sp.memberId && sp.personName) {
-        const m = await DiningMember.findOne({ group: targetCat, personKey: normalizeKey(sp.personName) }).lean();
-        if (m) sp.memberId = m._id;
-      }
+    // Kiểm tra và chuẩn hóa chia tiền TRƯỚC khi hoàn tác số dư ngân hàng cũ (tránh lệch số dư nếu dữ liệu lỗi)
+    const { normalizedMyShare, formattedSplits } = await normalizeAndValidateDiningBillSplits(
+      Array.isArray(splits) ? splits : (oldBill.splits || []),
+      myShare,
+      numTotal,
+      targetCat
+    );
+
+    // Hoàn tác số tiền cũ
+    if (oldBill.deductFromAccount && oldBill.paidAccount && oldBill.totalBill > 0) {
+      await adjustAccountBalance(oldBill.paidAccount, oldBill.totalBill);
     }
 
     oldBill.date = date || oldBill.date;
     oldBill.mealTitle = mealTitle || oldBill.mealTitle;
     oldBill.category = category === 'family' ? 'family' : 'work';
     oldBill.totalBill = numTotal;
-    oldBill.myShare = Number(myShare) || 0;
+    oldBill.myShare = normalizedMyShare;
     oldBill.splitMode = splitMode || oldBill.splitMode;
     oldBill.splits = formattedSplits;
     oldBill.paidAccount = paidAccount || oldBill.paidAccount;
@@ -3766,9 +3954,20 @@ app.post('/api/dining/settlement', authenticateToken, async (req, res) => {
 
     // ISSUE 3: Tra cứu memberId chính xác cho thành viên
     let mId = req.body.memberId || null;
-    if (!mId && personName) {
-      const m = await DiningMember.findOne({ group: targetCat, personKey: pKey }).lean();
-      if (m) mId = m._id;
+    let matchedMemberDoc = null;
+    if (mId) {
+      matchedMemberDoc = await DiningMember.findById(mId).lean();
+    } else if (personName) {
+      matchedMemberDoc = await DiningMember.findOne({ group: targetCat, personKey: pKey }).lean();
+      if (matchedMemberDoc) mId = matchedMemberDoc._id;
+    }
+
+    // Chống thao tác nhầm tự nạp / tự mượn quỹ cho chính Chủ sổ (làm lệch tiền ngân hàng)
+    if (isOwnerIdentity(matchedMemberDoc?.name || personName, matchedMemberDoc?.personKey || pKey, Boolean(matchedMemberDoc?.isOwner))) {
+      return res.status(400).json({
+        success: false,
+        message: 'Không thể ghi nạp/mượn quỹ cho chính Chủ sổ (phần chi của bạn đã tự trừ trực tiếp từ tài khoản ngân hàng khi thanh toán hóa đơn).'
+      });
     }
 
     const settlement = await DiningSettlement.create({

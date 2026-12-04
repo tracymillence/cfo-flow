@@ -988,13 +988,13 @@
                 <div class="space-y-0.5">
                   <span class="text-[10px] text-emerald-600 font-semibold block uppercase">+ QUỸ ĂN NỢ TÔI:</span>
                   <span class="font-mono font-bold text-emerald-700" x-text="'+' + formatVND(overallFinancialHealth.diningReceivable)"></span>
-                  <span class="text-[9px] text-slate-400 block truncate" x-text="(dashboard.card4_dining?.debtCount || 6) + ' người ăn âm quỹ'"></span>
+                  <span class="text-[9px] text-slate-400 block truncate" x-text="(overallFinancialHealth.debtCount ?? 0) + ' người đang nợ quỹ'"></span>
                   <span x-show="overallFinancialHealth.badDebtExcluded > 0" class="text-[9px] font-semibold text-amber-600 block truncate" x-text="'(Đã trừ ' + formatVND(overallFinancialHealth.badDebtExcluded) + ' nợ khó đòi)'"></span>
                 </div>
                 <div class="space-y-0.5">
                   <span class="text-[10px] text-rose-600 font-semibold block uppercase">- DƯ QUỸ ĂN (TÔI NỢ):</span>
                   <span class="font-mono font-bold text-rose-600" x-text="'-' + formatVND(overallFinancialHealth.diningPayable)"></span>
-                  <span class="text-[9px] text-slate-400 block truncate" x-text="(dashboard.card4_dining?.surplusCount || 8) + ' người chuyển trước'"></span>
+                  <span class="text-[9px] text-slate-400 block truncate" x-text="(overallFinancialHealth.surplusCount ?? 0) + ' người chuyển trước'"></span>
                 </div>
                 <div class="space-y-0.5">
                   <span class="text-[10px] text-slate-500 font-semibold block uppercase">DỰ THU / DỰ CHI:</span>
@@ -1917,10 +1917,11 @@
             </div>
 
             <div class="p-4 rounded-xl border border-slate-200/70 bg-white">
-              <span class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">3. PHẦN ĂN CHỦ SỔ (TÔI)</span>
+              <span class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1"
+                    x-text="diningCategory === 'family' ? '3. PHẦN CHI CHỦ SỔ (TÔI)' : '3. PHẦN ĂN CHỦ SỔ (TÔI)'">3. PHẦN CHI CHỦ SỔ (TÔI)</span>
               <div class="text-2xl font-extrabold font-mono text-slate-900 mt-1"
                    x-text="formatVND(currentDiningData.myShareTotal)"></div>
-              <p class="text-[10px] text-slate-400 mt-1">Khớp chính xác với chi phí ăn trưa cá nhân</p>
+              <p class="text-[10px] text-slate-400 mt-1">Đã tự chi từ tài khoản — không tính vào công nợ phải thu</p>
             </div>
           </div>
 
@@ -2024,6 +2025,10 @@
                           <span class="px-1.5 py-0.5 rounded text-[10px] font-medium"
                                 :class="m.group === 'family' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-50 text-indigo-700'"
                                 x-text="m.group === 'family' ? 'Gia đình' : 'Đồng nghiệp'"></span>
+                          <span x-show="m.isOwner"
+                                class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            👑 Chủ sổ
+                          </span>
                           <i class="fa-solid fa-receipt text-[10px] text-slate-300 group-hover:text-emerald-600 transition"></i>
                         </div>
                       </td>
@@ -2048,17 +2053,17 @@
                       <td class="py-2.5 px-3 text-right font-mono font-bold border-r border-slate-200 cursor-pointer group"
                           @click="openMemberStatement(m)"
                           title="Bấm để xem chi tiết biến động số dư"
-                          :class="m.currentBalance > 0 ? 'text-emerald-700 bg-emerald-50/40 hover:bg-emerald-100/50' : (m.currentBalance < 0 ? 'text-rose-600 bg-rose-50/40 hover:bg-rose-100/50' : 'text-slate-500 hover:bg-slate-100')">
-                        <span class="group-hover:underline" x-text="formatVND(m.currentBalance || 0)"></span>
+                          :class="m.isOwner ? 'text-emerald-700 bg-emerald-50/40 hover:bg-emerald-100/50' : (m.currentBalance > 0 ? 'text-emerald-700 bg-emerald-50/40 hover:bg-emerald-100/50' : (m.currentBalance < 0 ? 'text-rose-600 bg-rose-50/40 hover:bg-rose-100/50' : 'text-slate-500 hover:bg-slate-100'))">
+                        <span class="group-hover:underline" x-text="m.isOwner ? '0đ (Tự chi)' : formatVND(m.currentBalance || 0)"></span>
                       </td>
 
                       <!-- Trạng Thái -->
                       <td class="py-2.5 px-3 text-center border-r border-slate-200 whitespace-nowrap">
                         <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
-                              :class="m.currentBalance > 0 ? 'bg-emerald-100 text-emerald-800' : (m.currentBalance < 0 ? (m.isBadDebt ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-rose-100 text-rose-800') : 'bg-slate-100 text-slate-600')">
+                              :class="m.isOwner ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : (m.currentBalance > 0 ? 'bg-emerald-100 text-emerald-800' : (m.currentBalance < 0 ? (m.isBadDebt ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-rose-100 text-rose-800') : 'bg-slate-100 text-slate-600'))">
                           <span class="w-1.5 h-1.5 rounded-full"
-                                :class="m.currentBalance > 0 ? 'bg-emerald-500' : (m.currentBalance < 0 ? (m.isBadDebt ? 'bg-amber-500' : 'bg-rose-500') : 'bg-slate-400')"></span>
-                          <span x-text="m.currentBalance > 0 ? 'Còn quỹ' : (m.currentBalance < 0 ? (m.isBadDebt ? 'Nợ khó đòi' : 'Đang nợ') : 'Hòa')"></span>
+                                :class="m.isOwner ? 'bg-emerald-600' : (m.currentBalance > 0 ? 'bg-emerald-500' : (m.currentBalance < 0 ? (m.isBadDebt ? 'bg-amber-500' : 'bg-rose-500') : 'bg-slate-400'))"></span>
+                          <span x-text="m.isOwner ? 'Chủ sổ (Đã tự chi)' : (m.currentBalance > 0 ? 'Còn quỹ' : (m.currentBalance < 0 ? (m.isBadDebt ? 'Nợ khó đòi' : 'Đang nợ') : 'Hòa'))"></span>
                         </span>
                       </td>
 
@@ -2077,7 +2082,7 @@
                           <div x-show="currentUser?.isAdmin || currentUser?.permissions?.manageDiningWork || currentUser?.permissions?.manageDiningFamily"
                                class="inline-flex items-center gap-1">
                             <!-- Toggle nợ khó đòi -->
-                            <button type="button" x-show="m.currentBalance < 0"
+                            <button type="button" x-show="!m.isOwner && m.currentBalance < 0"
                                     @click="toggleBadDebt(m)"
                                     :title="m.isBadDebt ? 'Bỏ đánh dấu nợ khó đòi' : 'Đánh dấu nợ dài hạn / khó đòi'"
                                     class="px-2 py-0.5 rounded text-[11px] font-semibold transition border flex items-center gap-1"
@@ -2085,17 +2090,19 @@
                               <i class="fa-solid fa-flag text-[10px]" :class="m.isBadDebt ? 'text-amber-600' : 'text-slate-400'"></i>
                               <span x-text="m.isBadDebt ? 'Khó đòi' : 'Gắn cờ'"></span>
                             </button>
-                            <button type="button" @click="settlementForm.personName = m.name; settlementForm.direction = 'in'; modals.settlement = true"
+                            <button type="button" x-show="!m.isOwner"
+                                    @click="settlementForm.personName = m.name; settlementForm.direction = 'in'; modals.settlement = true"
                                     title="Nạp thêm tiền vào quỹ"
                                     class="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold transition border border-emerald-200">
                               + Nạp
                             </button>
-                            <button type="button" @click="settlementForm.personName = m.name; settlementForm.direction = 'out'; modals.settlement = true"
+                            <button type="button" x-show="!m.isOwner"
+                                    @click="settlementForm.personName = m.name; settlementForm.direction = 'out'; modals.settlement = true"
                                     title="Mượn tiền quỹ"
                                     class="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 text-[11px] font-semibold transition border border-amber-200">
                               Mượn
                             </button>
-                            <button type="button" x-show="isDualMember(m.name)"
+                            <button type="button" x-show="!m.isOwner && isDualMember(m.name)"
                                     @click="openTransferModal(m.name, m.group)"
                                     title="Cấn trừ / Chuyển số dư giữa 2 sổ"
                                     class="px-2 py-0.5 rounded bg-purple-50 hover:bg-purple-100 text-purple-700 text-[11px] font-semibold transition border border-purple-200">
@@ -2106,7 +2113,8 @@
                                     class="p-1 rounded text-slate-400 hover:text-slate-700 text-xs hover:bg-slate-100 transition">
                               <i class="fa-solid fa-pen"></i>
                             </button>
-                            <button type="button" @click="deleteMember(m.id || m._id, m.name)"
+                            <button type="button" x-show="!m.isOwner"
+                                    @click="deleteMember(m.id || m._id, m.name)"
                                     title="Xóa thành viên"
                                     class="p-1 rounded text-slate-400 hover:text-rose-600 text-xs hover:bg-rose-50 transition">
                               <i class="fa-solid fa-trash-can"></i>
@@ -2163,13 +2171,17 @@
                       <span class="px-1.5 py-0.5 rounded text-[10px] whitespace-nowrap"
                             :class="m.group === 'family' ? 'bg-amber-50 text-amber-700' : 'bg-indigo-50 text-indigo-700'"
                             x-text="m.group === 'family' ? 'Gia đình' : 'Đồng nghiệp'"></span>
+                      <span x-show="m.isOwner"
+                            class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap">
+                        👑 Chủ sổ
+                      </span>
                     </div>
                     <div class="flex items-center gap-1.5 mt-1 cursor-pointer flex-wrap" @click="openMemberStatement(m)">
-                      <span class="w-2 h-2 rounded-full shrink-0" :class="m.currentBalance >= 0 ? 'bg-emerald-500' : (m.isBadDebt ? 'bg-amber-500' : 'bg-rose-500')"></span>
+                      <span class="w-2 h-2 rounded-full shrink-0" :class="m.isOwner ? 'bg-emerald-600' : (m.currentBalance >= 0 ? 'bg-emerald-500' : (m.isBadDebt ? 'bg-amber-500' : 'bg-rose-500'))"></span>
                       <strong class="text-xs font-bold"
-                              :class="m.currentBalance >= 0 ? 'text-emerald-700' : (m.isBadDebt ? 'text-amber-700' : 'text-rose-600')"
-                              x-text="(m.currentBalance >= 0 ? 'Còn quỹ: ' : (m.isBadDebt ? 'Nợ khó đòi: ' : 'Đang nợ: ')) + formatVND(Math.abs(m.currentBalance))"></strong>
-                      <span x-show="m.currentBalance < 0 && m.isBadDebt"
+                              :class="m.isOwner ? 'text-emerald-700' : (m.currentBalance >= 0 ? 'text-emerald-700' : (m.isBadDebt ? 'text-amber-700' : 'text-rose-600'))"
+                              x-text="m.isOwner ? 'Chủ sổ (Đã tự chi — Không nợ)' : ((m.currentBalance >= 0 ? 'Còn quỹ: ' : (m.isBadDebt ? 'Nợ khó đòi: ' : 'Đang nợ: ')) + formatVND(Math.abs(m.currentBalance)))"></strong>
+                      <span x-show="!m.isOwner && m.currentBalance < 0 && m.isBadDebt"
                             class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300">
                         Nợ khó đòi
                       </span>
@@ -2187,7 +2199,7 @@
                     <div x-show="currentUser?.isAdmin || currentUser?.permissions?.manageDiningWork || currentUser?.permissions?.manageDiningFamily"
                          class="flex flex-wrap items-center gap-1">
                       <!-- Toggle nợ khó đòi -->
-                      <button type="button" x-show="m.currentBalance < 0"
+                      <button type="button" x-show="!m.isOwner && m.currentBalance < 0"
                               @click="toggleBadDebt(m)"
                               :title="m.isBadDebt ? 'Bỏ đánh dấu nợ khó đòi' : 'Đánh dấu nợ dài hạn / khó đòi'"
                               class="px-2 py-1 rounded-md text-xs font-semibold transition border flex items-center gap-1"
@@ -2195,15 +2207,17 @@
                         <i class="fa-solid fa-flag text-[10px]" :class="m.isBadDebt ? 'text-amber-600' : 'text-slate-400'"></i>
                         <span x-text="m.isBadDebt ? 'Khó đòi' : 'Gắn cờ'"></span>
                       </button>
-                      <button type="button" @click="settlementForm.personName = m.name; settlementForm.direction = 'in'; modals.settlement = true" title="Nạp tiền"
+                      <button type="button" x-show="!m.isOwner"
+                              @click="settlementForm.personName = m.name; settlementForm.direction = 'in'; modals.settlement = true" title="Nạp tiền"
                               class="px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold transition">
                         + Nạp
                       </button>
-                      <button type="button" @click="settlementForm.personName = m.name; settlementForm.direction = 'out'; modals.settlement = true" title="Mượn tiền"
+                      <button type="button" x-show="!m.isOwner"
+                              @click="settlementForm.personName = m.name; settlementForm.direction = 'out'; modals.settlement = true" title="Mượn tiền"
                               class="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-semibold transition">
                         Mượn
                       </button>
-                      <button type="button" x-show="isDualMember(m.name)"
+                      <button type="button" x-show="!m.isOwner && isDualMember(m.name)"
                               @click="openTransferModal(m.name, m.group)"
                               title="Cấn trừ / Chuyển số dư giữa 2 sổ"
                               class="px-2 py-1 rounded-md bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-semibold transition">
@@ -2213,7 +2227,8 @@
                               class="p-1 rounded text-slate-400 hover:text-slate-700 text-xs">
                         <i class="fa-solid fa-pen"></i>
                       </button>
-                      <button type="button" @click="deleteMember(m.id || m._id, m.name)" title="Xoá"
+                      <button type="button" x-show="!m.isOwner"
+                              @click="deleteMember(m.id || m._id, m.name)" title="Xoá"
                               class="p-1 rounded text-slate-400 hover:text-rose-600 text-xs">
                         <i class="fa-solid fa-trash-can"></i>
                       </button>
@@ -2255,6 +2270,11 @@
                             x-text="b.paidAccount || 'Vietcombank'"></span>
                       <span x-show="b.deductFromAccount" class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-medium whitespace-nowrap">✓ Đã trừ ngân hàng</span>
                       <span x-show="b.deductWeeklyLimit" class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-medium whitespace-nowrap">Trừ hạn mức tuần</span>
+                      <span x-show="b.hasDuplicateOwnerSplit"
+                            class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold whitespace-nowrap"
+                            title="Hóa đơn cũ đang chia trùng 2 suất cho Chủ sổ (Tôi + Thuý). Bấm icon Sửa (bút chì) rồi Lưu để tự động chia lại đúng số người!">
+                        ⚠️ Trùng 2 suất Chủ sổ — Bấm Sửa để chia lại
+                      </span>
                     </div>
                     <p class="text-[11px] text-slate-400 font-mono mt-0.5 truncate" x-text="formatDate(b.date) + (b.notes ? ' • ' + b.notes : '')"></p>
                   </div>
@@ -2262,7 +2282,7 @@
                   <div class="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
                     <div class="text-left sm:text-right">
                       <div class="text-sm font-extrabold font-mono text-slate-900" x-text="formatVND(b.totalBill)"></div>
-                      <p class="text-[10px] sm:text-[11px] text-slate-500">Phần Tôi: <strong class="font-mono text-emerald-600" x-text="formatVND(b.myShare)"></strong></p>
+                      <p class="text-[10px] sm:text-[11px] text-slate-500">Phần Tôi: <strong class="font-mono text-emerald-600" x-text="formatVND(b.effectiveMyShare ?? b.myShare)"></strong></p>
                     </div>
 
                     <div class="flex items-center gap-1 border-l border-slate-100 pl-2 sm:pl-3">
@@ -3526,14 +3546,21 @@
               </button>
             </div>
 
-            <!-- Chủ sổ (Tôi) -->
+            <!-- Chủ sổ (Tôi) - Hợp nhất 1 bản thể duy nhất, tránh chia trùng suất -->
             <div class="flex items-center justify-between p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 text-xs">
               <label class="flex items-center gap-2 cursor-pointer font-bold text-emerald-900">
                 <input type="checkbox" x-model="diningBillForm.includeMe" @change="recalculateBillSplits()"
                        class="rounded text-emerald-600 focus:ring-emerald-600 w-4 h-4">
-                <span>👤 Tôi (Chủ sổ)</span>
+                <span x-text="currentBillOwnerLabel">👤 Tôi (Chủ sổ)</span>
               </label>
-              <span class="font-mono font-extrabold text-emerald-700" x-text="formatVND(diningBillForm.myShare)"></span>
+              <span class="font-mono font-extrabold text-emerald-700" x-text="formatVND(diningBillForm.includeMe ? diningBillForm.myShare : 0)"></span>
+            </div>
+
+            <!-- Thanh đối soát cân bằng chia tiền thời gian thực -->
+            <div class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border"
+                 :class="billSplitSummary.isOver ? 'bg-rose-50 border-rose-200 text-rose-700' : (billSplitSummary.isExact ? 'bg-emerald-50/60 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-200 text-amber-800')">
+              <span x-text="billSplitSummary.isOver ? '⚠️ Tiền chia đang vượt quá tổng hóa đơn!' : (billSplitSummary.isExact ? '✓ Khớp 100% tổng hóa đơn (' + billSplitSummary.participantCount + ' người)' : '⚠️ Chưa khớp tổng hóa đơn (còn thiếu ' + formatVND(Math.max(0, billSplitSummary.diff)) + ')')"></span>
+              <span class="font-mono font-bold" x-text="formatVND(billSplitSummary.allocated) + ' / ' + formatVND(billSplitSummary.total)"></span>
             </div>
 
             <!-- Thành viên khác -->
