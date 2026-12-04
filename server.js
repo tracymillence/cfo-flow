@@ -750,14 +750,63 @@ function getBillOwnerShareBreakdown(bill, ownerMemberIdSet = null) {
   };
 }
 
+// Kiểm tra giao dịch có phải cấn trừ nội bộ giữa 2 sổ (không phải nạp mới / cho mượn tiền thật)
+function isInternalTransferSettlement(s) {
+  if (!s) return false;
+  return Boolean(s.transferRef) || s.topupKind === 'transfer_in' || s.topupKind === 'transfer_out';
+}
+
+// Tính 3 lớp tiền mặt chuẩn CFO: Két Đóng Băng | Hồ Vận Hành (Hub 1+2+3) | Ví Tiêu Cá Nhân (Hub 4)
+function computeCashLayers(accounts = [], dueSupplierDebt = 0, diningPayable = 0, diningReceivable = 0, externalReceivableDebt = 0) {
+  let lockedVaultCash = 0;
+  let operatingCash = 0;
+  let personalSpendCash = 0;
+  const lockedVaultNames = [];
+
+  (accounts || []).forEach(acc => {
+    const bal = Number(acc.balance) || 0;
+    if (acc.isLockedVault) {
+      lockedVaultCash = safeMath.add(lockedVaultCash, bal);
+      lockedVaultNames.push(acc.name);
+    } else if (acc.hubRole === 'hub4_personal') {
+      personalSpendCash = safeMath.add(personalSpendCash, bal);
+    } else {
+      operatingCash = safeMath.add(operatingCash, bal);
+    }
+  });
+
+  const operatingObligations = safeMath.add(Number(dueSupplierDebt) || 0, Number(diningPayable) || 0);
+  const operatingCushion = safeMath.subtract(operatingCash, operatingObligations);
+  const totalOutsideReceivables = safeMath.add(Number(diningReceivable) || 0, Number(externalReceivableDebt) || 0);
+
+  return {
+    lockedVaultCash,
+    lockedVaultCount: lockedVaultNames.length,
+    lockedVaultNames,
+    operatingCash,
+    personalSpendCash,
+    operatingObligations,
+    operatingCushion,
+    totalOutsideReceivables
+  };
+}
+
 // Helper calculation engine for Dining Groups (Work vs Family)
 function calculateDiningGroup(bills, settlements, members) {
   const billPaidTotal = bills.reduce((sum, b) => sum + (b.totalBill || 0), 0);
+
+  // Tách riêng dòng tiền Nạp / Mượn THẬT với Cấn trừ nội bộ 2 sổ (tránh hiện ảo 39tr Cho mượn tiền!)
   const totalTopups = settlements
-    .filter(s => s.direction === 'in')
+    .filter(s => s.direction === 'in' && !isInternalTransferSettlement(s))
     .reduce((sum, s) => sum + (s.amount || 0), 0);
   const totalBorrowed = settlements
-    .filter(s => s.direction === 'out')
+    .filter(s => s.direction === 'out' && !isInternalTransferSettlement(s))
+    .reduce((sum, s) => sum + (s.amount || 0), 0);
+  const totalTransferIn = settlements
+    .filter(s => s.direction === 'in' && isInternalTransferSettlement(s))
+    .reduce((sum, s) => sum + (s.amount || 0), 0);
+  const totalTransferOut = settlements
+    .filter(s => s.direction === 'out' && isInternalTransferSettlement(s))
     .reduce((sum, s) => sum + (s.amount || 0), 0);
 
   const memberObjList = [];
@@ -781,6 +830,10 @@ function calculateDiningGroup(bills, settlements, members) {
       note: m.note || '',
       topups: 0,
       borrowed: 0,
+      realTopups: 0,
+      realBorrowed: 0,
+      transferIn: 0,
+      transferOut: 0,
       eaten: 0,
       mealCount: 0,
       currentBalance: isOwner ? 0 : (m.openingBalance || 0)
@@ -819,12 +872,18 @@ function calculateDiningGroup(bills, settlements, members) {
       }
     }
     if (matchedMember) {
+      const amt = s.amount || 0;
+      const isTransfer = isInternalTransferSettlement(s);
       if (s.direction === 'in') {
-        matchedMember.topups += (s.amount || 0);
-        if (!matchedMember.isOwner) matchedMember.currentBalance += (s.amount || 0);
+        matchedMember.topups += amt;
+        if (isTransfer) matchedMember.transferIn += amt;
+        else matchedMember.realTopups += amt;
+        if (!matchedMember.isOwner) matchedMember.currentBalance += amt;
       } else if (s.direction === 'out') {
-        matchedMember.borrowed += (s.amount || 0);
-        if (!matchedMember.isOwner) matchedMember.currentBalance -= (s.amount || 0);
+        matchedMember.borrowed += amt;
+        if (isTransfer) matchedMember.transferOut += amt;
+        else matchedMember.realBorrowed += amt;
+        if (!matchedMember.isOwner) matchedMember.currentBalance -= amt;
       }
     }
   });
@@ -922,6 +981,8 @@ function calculateDiningGroup(bills, settlements, members) {
     totalTopups,
     topupCount: settlements.length,
     totalBorrowed,
+    totalTransferIn,
+    totalTransferOut,
     colleaguesEatenTotal,
     myShareTotal,
     totalSurplusFund,
@@ -935,6 +996,138 @@ function calculateDiningGroup(bills, settlements, members) {
     members: membersList,
     bills: enrichedBills,
     settlements
+  };
+}
+
+// Hợp nhất sổ công nợ cho tab "Tất Cả" & Sức khỏe tài chính tổng thể:
+// Mỗi người xuất hiện ở cả 2 sổ (Yến, Thịnh, Long, Hải, Bảo) được gộp thành 1 dòng duy nhất với Số Dư Ròng 2 sổ,
+// tự động triệt tiêu các giao dịch cấn trừ nội bộ giữa 2 sổ (không cần bấm Cấn trừ tay nhiều lần).
+function buildUnifiedCombinedDiningStats(workStats, familyStats, allSettlements = []) {
+  const unifiedMap = new Map();
+
+  const getBasePersonKey = (name, personKey) => {
+    const cleanName = String(name || '').replace(/\(.*?\)/g, '').trim();
+    const nk = normalizeKey(cleanName || name || personKey || '');
+    return nk || normalizeKey(personKey || name || '');
+  };
+
+  const mergeMember = (m) => {
+    const key = m.isOwner ? '__owner__' : getBasePersonKey(m.name, m.personKey);
+    if (!unifiedMap.has(key)) {
+      unifiedMap.set(key, {
+        id: m.id,
+        workMemberId: m.group !== 'family' ? m.id : null,
+        familyMemberId: m.group === 'family' ? m.id : null,
+        personKey: m.personKey,
+        name: m.name,
+        group: m.group,
+        isDual: false,
+        isOwner: Boolean(m.isOwner),
+        openingBalance: m.openingBalance || 0,
+        isBadDebt: Boolean(!m.isOwner && m.isBadDebt),
+        phone: m.phone || '',
+        note: m.note || '',
+        topups: m.realTopups || 0,
+        borrowed: m.realBorrowed || 0,
+        realTopups: m.realTopups || 0,
+        realBorrowed: m.realBorrowed || 0,
+        transferIn: m.transferIn || 0,
+        transferOut: m.transferOut || 0,
+        eaten: m.eaten || 0,
+        mealCount: m.mealCount || 0,
+        workBalance: m.group !== 'family' ? (m.isOwner ? 0 : (m.currentBalance || 0)) : 0,
+        familyBalance: m.group === 'family' ? (m.isOwner ? 0 : (m.currentBalance || 0)) : 0,
+        currentBalance: m.isOwner ? 0 : (m.currentBalance || 0)
+      });
+    } else {
+      const existing = unifiedMap.get(key);
+      if (m.group !== 'family') {
+        existing.workMemberId = m.id;
+        existing.workBalance = safeMath.add(existing.workBalance, m.isOwner ? 0 : (m.currentBalance || 0));
+      } else {
+        existing.familyMemberId = m.id;
+        existing.familyBalance = safeMath.add(existing.familyBalance, m.isOwner ? 0 : (m.currentBalance || 0));
+      }
+      if (existing.group !== m.group) {
+        existing.group = 'both';
+        existing.isDual = true;
+      }
+      // Ưu tiên tên ngắn gọn không có chú thích dài thừa nếu người đó có tên chuẩn bên Quỹ Ăn Nhóm (VD: "Bảo" thay vì "Bảo (người yêu tôi)")
+      if (!existing.isOwner && m.name && existing.name && m.name.length < existing.name.length) {
+        existing.name = m.name;
+      }
+      existing.isOwner = existing.isOwner || Boolean(m.isOwner);
+      existing.isBadDebt = !existing.isOwner && (existing.isBadDebt || Boolean(m.isBadDebt));
+      existing.openingBalance = safeMath.add(existing.openingBalance, m.openingBalance || 0);
+      existing.realTopups = safeMath.add(existing.realTopups, m.realTopups || 0);
+      existing.realBorrowed = safeMath.add(existing.realBorrowed, m.realBorrowed || 0);
+      existing.topups = existing.realTopups;
+      existing.borrowed = existing.realBorrowed;
+      existing.transferIn = safeMath.add(existing.transferIn, m.transferIn || 0);
+      existing.transferOut = safeMath.add(existing.transferOut, m.transferOut || 0);
+      existing.eaten = safeMath.add(existing.eaten, m.eaten || 0);
+      existing.mealCount += (m.mealCount || 0);
+      existing.currentBalance = existing.isOwner ? 0 : safeMath.add(existing.workBalance, existing.familyBalance);
+    }
+  };
+
+  (workStats.members || []).forEach(mergeMember);
+  (familyStats.members || []).forEach(mergeMember);
+
+  // Cộng thêm phần chi Chủ sổ của Quỹ Ăn Nhóm vào dòng Chủ sổ hợp nhất (nếu có) để khớp 100% với myShareTotal
+  const combinedMyShareTotal = safeMath.add(workStats.myShareTotal || 0, familyStats.myShareTotal || 0);
+  if (unifiedMap.has('__owner__')) {
+    const ownerRow = unifiedMap.get('__owner__');
+    ownerRow.eaten = combinedMyShareTotal;
+  }
+
+  const membersList = Array.from(unifiedMap.values()).sort((a, b) => {
+    const oA = Math.min(getMemberSortIndex(a.name, 'work'), getMemberSortIndex(a.name, 'family'));
+    const oB = Math.min(getMemberSortIndex(b.name, 'work'), getMemberSortIndex(b.name, 'family'));
+    if (oA !== oB) return oA - oB;
+    return a.name.localeCompare(b.name, 'vi');
+  });
+
+  const nonOwnerMembers = membersList.filter(m => !m.isOwner);
+  const surplusMembers = nonOwnerMembers.filter(m => m.currentBalance > 0);
+  const debtMembers = nonOwnerMembers.filter(m => m.currentBalance < 0);
+  const totalSurplusFund = surplusMembers.reduce((sum, m) => sum + m.currentBalance, 0);
+  const totalDebtReceivable = Math.abs(debtMembers.reduce((sum, m) => sum + m.currentBalance, 0));
+
+  const badDebtMembers = debtMembers.filter(m => m.isBadDebt);
+  const collectibleDebtMembers = debtMembers.filter(m => !m.isBadDebt);
+  const totalBadDebtReceivable = Math.abs(badDebtMembers.reduce((sum, m) => sum + m.currentBalance, 0));
+  const totalCollectibleDebtReceivable = Math.abs(collectibleDebtMembers.reduce((sum, m) => sum + m.currentBalance, 0));
+
+  // Hợp nhất bills đã được chuyển sang plain object (toObject) từ workStats & familyStats và sắp xếp mới nhất trước
+  const mergedBills = [...(workStats.bills || []), ...(familyStats.bills || [])].sort((a, b) => {
+    const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dCmp !== 0) return dCmp;
+    return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+  });
+
+  return {
+    billPaidTotal: safeMath.add(workStats.billPaidTotal || 0, familyStats.billPaidTotal || 0),
+    billCount: mergedBills.length,
+    totalTopups: safeMath.add(workStats.totalTopups || 0, familyStats.totalTopups || 0),
+    topupCount: allSettlements.length,
+    totalBorrowed: safeMath.add(workStats.totalBorrowed || 0, familyStats.totalBorrowed || 0),
+    totalTransferIn: safeMath.add(workStats.totalTransferIn || 0, familyStats.totalTransferIn || 0),
+    totalTransferOut: safeMath.add(workStats.totalTransferOut || 0, familyStats.totalTransferOut || 0),
+    colleaguesEatenTotal: safeMath.add(workStats.colleaguesEatenTotal || 0, familyStats.colleaguesEatenTotal || 0),
+    myShareTotal: combinedMyShareTotal,
+    totalSurplusFund,
+    surplusCount: surplusMembers.length,
+    totalDebtReceivable,
+    debtCount: debtMembers.length,
+    totalBadDebtReceivable,
+    badDebtCount: badDebtMembers.length,
+    totalCollectibleDebtReceivable,
+    collectibleDebtCount: collectibleDebtMembers.length,
+    isUnifiedView: true,
+    members: membersList,
+    bills: mergedBills,
+    settlements: allSettlements
   };
 }
 
@@ -1415,7 +1608,7 @@ app.get('/api/dashboard', authenticateToken, async (req, res) => {
 
     const workStats = calculateDiningGroup(workBills, workSettlements, workMembers);
     const familyStats = calculateDiningGroup(familyBills, familySettlements, familyMembers);
-    const combinedStats = calculateDiningGroup(diningBills, diningSettlements, diningMembers);
+    const combinedStats = buildUnifiedCombinedDiningStats(workStats, familyStats, diningSettlements);
 
     // --- 6. SỔ NỢ 2 CHIỀU TỔNG HỢP ---
     const totalReceivableDebt = debts
@@ -1484,7 +1677,14 @@ app.get('/api/dashboard', authenticateToken, async (req, res) => {
       card1_cash: {
         totalCash: totalPhysicalCash,
         spendableCash,
-        supplierPot: totalSupplierDebt
+        supplierPot: totalSupplierDebt,
+        cashLayers: computeCashLayers(
+          accounts,
+          totalSupplierDebt,
+          combinedStats.totalSurplusFund || 0,
+          combinedStats.totalDebtReceivable || 0,
+          totalReceivableDebt
+        )
       },
       card2_weekly: {
         limit: config.weeklyLimit,
@@ -1731,7 +1931,7 @@ app.get('/api/accounts', authenticateToken, async (req, res) => {
 
 app.post('/api/accounts', authenticateToken, requirePermission('manageAccounts'), async (req, res) => {
   try {
-    const { name, type, balance, accountNumber, hubRole, note } = req.body;
+    const { name, type, balance, accountNumber, hubRole, isLockedVault, note } = req.body;
     if (!name || !name.trim()) {
       return res.status(400).json({ success: false, message: 'Vui lòng nhập tên tài khoản / ngân hàng' });
     }
@@ -1741,6 +1941,7 @@ app.post('/api/accounts', authenticateToken, requirePermission('manageAccounts')
       balance: Number(balance) || 0,
       accountNumber: accountNumber || '',
       hubRole: hubRole || 'hub1_income',
+      isLockedVault: Boolean(isLockedVault),
       note: note || ''
     });
     res.json({ success: true, account: acc });
@@ -1751,13 +1952,14 @@ app.post('/api/accounts', authenticateToken, requirePermission('manageAccounts')
 
 app.put('/api/accounts/:id', authenticateToken, requirePermission('manageAccounts'), async (req, res) => {
   try {
-    const { name, type, balance, accountNumber, hubRole, note } = req.body;
+    const { name, type, balance, accountNumber, hubRole, isLockedVault, note } = req.body;
     const updateData = {};
     if (name) updateData.name = name.trim();
     if (type) updateData.type = type;
     if (balance !== undefined) updateData.balance = Number(balance);
     if (accountNumber !== undefined) updateData.accountNumber = accountNumber;
     if (hubRole) updateData.hubRole = hubRole;
+    if (isLockedVault !== undefined) updateData.isLockedVault = Boolean(isLockedVault);
     if (note !== undefined) updateData.note = note;
 
     const acc = await Account.findByIdAndUpdate(req.params.id, updateData, { new: true });
@@ -2196,7 +2398,8 @@ async function calculateProjectionHealth(range = 'all', customStart = null, cust
     diningMembers,
     diningSettlements,
     upcomingTransactions,
-    fixedPersonalBills
+    fixedPersonalBills,
+    pendingReceivableDebts
   ] = await Promise.all([
     Account.find().lean(),
     SupplierDebt.find().lean(),
@@ -2204,13 +2407,14 @@ async function calculateProjectionHealth(range = 'all', customStart = null, cust
     DiningMember.find().lean(),
     DiningSettlement.find().lean(),
     UpcomingTransaction.find().sort({ date: 1, createdAt: 1 }).lean(),
-    PersonalExpense.find({ type: 'fixed_bill' }).lean()
+    PersonalExpense.find({ type: 'fixed_bill' }).lean(),
+    Debt.find({ type: 'receivable', status: 'pending' }).lean()
   ]);
 
   // 1. Tiền mặt thực tế (Tổng số dư tất cả tài khoản ngân hàng & tiền mặt)
   const totalPhysicalCash = accounts.reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
 
-  // Phân bổ số dư cho 4 Hubs
+  // Phân bổ số dư cho 4 Hubs (Tài khoản Két Đóng Băng tách riêng khỏi số dư vận hành 4 Hubs để không báo ảo)
   const hubs = {
     hub1_income: { title: 'Hub 1: Thu Nhập & Kinh Doanh', balance: 0 },
     hub2_dining: { title: 'Hub 2: Quỹ Ứng Tiền Ăn Nhóm', balance: 0 },
@@ -2218,6 +2422,7 @@ async function calculateProjectionHealth(range = 'all', customStart = null, cust
     hub4_personal: { title: 'Hub 4: Chi Tiêu Cá Nhân & Tiết Kiệm', balance: 0 }
   };
   accounts.forEach(acc => {
+    if (acc.isLockedVault) return; // Két đóng băng không tính vào tiền xoay vòng các Hub
     const role = acc.hubRole && hubs[acc.hubRole] ? acc.hubRole : 'hub1_income';
     hubs[role].balance += (Number(acc.balance) || 0);
   });
@@ -2225,12 +2430,21 @@ async function calculateProjectionHealth(range = 'all', customStart = null, cust
   // 2. Hũ tiền hàng nợ Nhà Cung Cấp
   const totalAllSupplierDebt = supplierDebts.reduce((sum, s) => sum + (Number(s.remainingAmount) || 0), 0);
 
-  // 3. Sổ quỹ ăn nhóm & gia đình
-  const combinedStats = calculateDiningGroup(diningBills, diningSettlements, diningMembers);
+  // 3. Sổ quỹ ăn nhóm & gia đình (Hợp nhất theo người để tự động bù trừ 2 sổ)
+  const workBills = diningBills.filter(b => b.category !== 'family');
+  const familyBills = diningBills.filter(b => b.category === 'family');
+  const workSettlements = diningSettlements.filter(s => s.category !== 'family');
+  const familySettlements = diningSettlements.filter(s => s.category === 'family');
+  const workMembers = diningMembers.filter(m => m.group !== 'family');
+  const familyMembers = diningMembers.filter(m => m.group === 'family');
+  const workStats = calculateDiningGroup(workBills, workSettlements, workMembers);
+  const familyStats = calculateDiningGroup(familyBills, familySettlements, familyMembers);
+  const combinedStats = buildUnifiedCombinedDiningStats(workStats, familyStats, diningSettlements);
   const totalDebtReceivable = combinedStats.totalDebtReceivable || 0;
   const badDebtReceivable = combinedStats.totalBadDebtReceivable || 0;
   const collectibleDebtReceivable = combinedStats.totalCollectibleDebtReceivable || 0;
   const diningPayable = combinedStats.totalSurplusFund || 0;
+  const externalReceivableDebt = pendingReceivableDebts.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
 
   // 4. Xác định mốc thời gian theo múi giờ Việt Nam (Asia/Ho_Chi_Minh)
   const now = new Date();
@@ -2487,7 +2701,14 @@ async function calculateProjectionHealth(range = 'all', customStart = null, cust
       badDebtCount: combinedStats.badDebtCount || 0,
       debtCount: isShortTermFilter ? (combinedStats.collectibleDebtCount || 0) : (combinedStats.debtCount || 0),
       totalDebtCount: combinedStats.debtCount || 0,
-      surplusCount: combinedStats.surplusCount || 0
+      surplusCount: combinedStats.surplusCount || 0,
+      cashLayers: computeCashLayers(
+        accounts,
+        dueSupplierDebt,
+        diningPayable,
+        diningReceivable,
+        externalReceivableDebt
+      )
     },
     totalHealth,
     projectedBalance: totalHealth,

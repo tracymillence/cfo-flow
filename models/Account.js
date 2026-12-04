@@ -11,6 +11,7 @@ const accountSchema = new mongoose.Schema({
     enum: ['hub1_income', 'hub2_dining', 'hub3_family', 'hub4_personal'], 
     default: 'hub1_income' 
   },
+  isLockedVault: { type: Boolean, default: false }, // Két đóng băng (Tiền cất giữ không tiêu, tách khỏi tiền vận hành)
   note: { type: String, default: '' }
 }, { timestamps: true });
 

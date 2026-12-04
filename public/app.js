@@ -207,6 +207,7 @@ function cashFlowApp() {
       balance: '',
       accountNumber: '',
       hubRole: 'hub1_income',
+      isLockedVault: false,
       note: ''
     },
 
@@ -1477,10 +1478,18 @@ function cashFlowApp() {
         };
       } else {
         this.editingTransactionId = null;
-        const defaultAcc = (this.dashboard.accounts.list && this.dashboard.accounts.list[0]?.name) || 'Vietcombank';
+        const accList = this.dashboard.accounts.list || [];
+        const defaultAccObj = accList.find(a => !a.isLockedVault) || accList[0];
+        const defaultAcc = (defaultAccObj && defaultAccObj.name) || 'Vietcombank';
         const initialType = (typeof tx === 'string') ? tx : 'expense';
-        const initialCategory = defaultCategory || 'Ăn uống cá nhân';
-        const initialHub = defaultHub || 'hub4_personal';
+        const initialHub = defaultHub || (defaultAccObj && defaultAccObj.hubRole) || 'hub1_income';
+        const initialCategory = defaultCategory || (
+          initialType === 'income'
+            ? 'Thu nhập / Hoa hồng'
+            : (initialType === 'transfer'
+              ? 'Chuyển khoản nội bộ'
+              : (initialHub === 'hub4_personal' ? 'Ăn uống cá nhân' : 'Chi tiêu vận hành'))
+        );
         this.transactionForm = {
           date: new Date().toISOString().slice(0, 10),
           title: '',
@@ -1495,6 +1504,72 @@ function cashFlowApp() {
         };
       }
       this.modals.transaction = true;
+    },
+
+    getAccountByName(name) {
+      if (!name) return null;
+      return (this.dashboard.accounts?.list || []).find(a => a.name === name) || null;
+    },
+
+    isNonPersonalSpendTitle(title) {
+      if (!title) return false;
+      return /(^|\s)(nợ|no)\s|mượn|muon|cho vay|trả nợ|tra no|chuyển quỹ|chuyen quy|chi tiền cty|chi tien cty|hoa hồng|hoa hong|nạp quỹ|nap quy|tiền hàng|tien hang|ncc|xưởng|xuong|tiết kiệm|tiet kiem|lương|luong/i.test(String(title));
+    },
+
+    get isTxWithdrawingLockedVault() {
+      const t = this.transactionForm?.type;
+      if (t !== 'expense' && t !== 'transfer') return false;
+      const acc = this.getAccountByName(this.transactionForm?.accountName);
+      return Boolean(acc && acc.isLockedVault);
+    },
+
+    get txSmartHint() {
+      if (this.transactionForm?.type === 'expense' && this.isNonPersonalSpendTitle(this.transactionForm?.title)) {
+        return '💡 Phát hiện khoản vay/mượn/nợ/công ty — đã tự tắt "Trừ Hạn Mức Tuần" để không làm lệch hạn mức chi tiêu!';
+      }
+      return '';
+    },
+
+    onTxTypeChange(newType) {
+      this.transactionForm.type = newType;
+      const autoCats = ['', 'Ăn uống cá nhân', 'Chi tiêu vận hành', 'Thu nhập / Hoa hồng', 'Chuyển khoản nội bộ', 'Chi tiêu'];
+      if (autoCats.includes(this.transactionForm.category || '')) {
+        if (newType === 'income') this.transactionForm.category = 'Thu nhập / Hoa hồng';
+        else if (newType === 'transfer') this.transactionForm.category = 'Chuyển khoản nội bộ';
+        else this.transactionForm.category = (this.transactionForm.hubRole === 'hub4_personal') ? 'Ăn uống cá nhân' : 'Chi tiêu vận hành';
+      }
+      if (newType !== 'expense') {
+        this.transactionForm.impactsWeeklyLimit = false;
+      } else {
+        this.transactionForm.impactsWeeklyLimit = (
+          this.transactionForm.hubRole === 'hub4_personal' &&
+          !this.isNonPersonalSpendTitle(this.transactionForm.title)
+        );
+      }
+    },
+
+    onTxAccountChange() {
+      if (this.editingTransactionId) return;
+      const acc = this.getAccountByName(this.transactionForm.accountName);
+      if (acc && acc.hubRole) {
+        this.transactionForm.hubRole = acc.hubRole;
+        const autoCats = ['', 'Ăn uống cá nhân', 'Chi tiêu vận hành', 'Chi tiêu'];
+        if (this.transactionForm.type === 'expense' && autoCats.includes(this.transactionForm.category || '')) {
+          this.transactionForm.category = acc.hubRole === 'hub4_personal' ? 'Ăn uống cá nhân' : 'Chi tiêu vận hành';
+        }
+        this.transactionForm.impactsWeeklyLimit = (
+          this.transactionForm.type === 'expense' &&
+          acc.hubRole === 'hub4_personal' &&
+          !this.isNonPersonalSpendTitle(this.transactionForm.title)
+        );
+      }
+    },
+
+    onTxTitleInput() {
+      if (this.editingTransactionId) return;
+      if (this.transactionForm.type === 'expense' && this.isNonPersonalSpendTitle(this.transactionForm.title)) {
+        this.transactionForm.impactsWeeklyLimit = false;
+      }
     },
 
     copyTransaction(tx) {
@@ -1517,8 +1592,16 @@ function cashFlowApp() {
 
     async submitTransaction() {
       try {
-        if (this.transactionForm.hubRole !== 'hub4_personal') {
+        if (this.transactionForm.type !== 'expense' || this.transactionForm.hubRole !== 'hub4_personal') {
           this.transactionForm.impactsWeeklyLimit = false;
+        }
+
+        // Phanh an toàn khi rút / chuyển tiền RA khỏi Két Đóng Băng (Không Tiêu)
+        if (this.isTxWithdrawingLockedVault) {
+          const ok = confirm(
+            `🔒 CẢNH BÁO KÉT ĐÓNG BĂNG!\n\nBạn đang rút/chuyển ${this.formatVND(this.transactionForm.amount || 0)} RA khỏi tài khoản "${this.transactionForm.accountName}" (được đánh dấu là Két Đóng Băng — Không tiêu).\n\nBạn có chắc chắn muốn thực hiện giao dịch này không?`
+          );
+          if (!ok) return;
         }
 
         const url = this.editingTransactionId ? `/api/transactions/${this.editingTransactionId}` : '/api/transactions';
@@ -1606,6 +1689,7 @@ function cashFlowApp() {
           balance: acc.balance,
           accountNumber: acc.accountNumber || '',
           hubRole: acc.hubRole || 'hub1_income',
+          isLockedVault: Boolean(acc.isLockedVault),
           note: acc.note || ''
         };
       } else {
@@ -1616,6 +1700,7 @@ function cashFlowApp() {
           balance: '',
           accountNumber: '',
           hubRole: 'hub1_income',
+          isLockedVault: false,
           note: ''
         };
       }
@@ -3288,7 +3373,7 @@ function cashFlowApp() {
       this.selectedMemberStatement = member;
       this.memberStatementFilter = 'all';
 
-      const targetGroup = member.group || this.diningCategory || 'work';
+      const targetGroup = (member.group === 'both' || this.diningCategory === 'all') ? 'all' : (member.group || this.diningCategory || 'work');
       const mKeys = new Set(getMemberLookupKeysClient(targetGroup, member.personKey, member.name));
       if (targetGroup === 'all') {
         getMemberLookupKeysClient('work', member.personKey, member.name).forEach(k => mKeys.add(k));
@@ -3331,12 +3416,15 @@ function cashFlowApp() {
 
       // 2. Các giao dịch Nạp (+) / Mượn (-) / Cấn trừ (⇄)
       allSettlements.forEach(s => {
+        const isTransfer = Boolean(s.transferRef) || s.topupKind === 'transfer_in' || s.topupKind === 'transfer_out';
+        // Ở chế độ xem hợp nhất 2 sổ ('all'), tự động ẩn cặp cấn trừ nội bộ (vì 2 vế vào/ra triệt tiêu 0đ)
+        if (targetGroup === 'all' && isTransfer) return;
+
         const sKeys = getMemberLookupKeysClient(s.category || 'work', s.personKey, s.personName);
         const isMatch = sKeys.some(k => mKeys.has(k)) ||
           (targetGroup === 'all' && (normalizeMemberName(s.personName) === normalizeMemberName(member.name)));
         if (isMatch) {
           const isTopup = s.direction === 'in';
-          const isTransfer = Boolean(s.transferRef);
           events.push({
             id: s._id,
             rawId: String(s._id || ''),
@@ -3966,6 +4054,16 @@ function cashFlowApp() {
           badDebtCount: this.projectionHealth.operands?.badDebtCount || 0,
           debtCount: this.projectionHealth.operands?.debtCount ?? this.dashboard?.card4_dining?.combined?.debtCount ?? 0,
           surplusCount: this.projectionHealth.operands?.surplusCount ?? this.dashboard?.card4_dining?.combined?.surplusCount ?? 0,
+          cashLayers: this.projectionHealth.operands?.cashLayers || this.dashboard?.card1_cash?.cashLayers || {
+            lockedVaultCash: 0,
+            lockedVaultCount: 0,
+            lockedVaultNames: [],
+            operatingCash: this.projectionHealth.operands?.actualCash || 0,
+            personalSpendCash: 0,
+            operatingObligations: 0,
+            operatingCushion: 0,
+            totalOutsideReceivables: 0
+          },
           projectedBalance: this.projectionHealth.totalHealth ?? this.projectionHealth.projectedBalance ?? 0,
           totalHealth: this.projectionHealth.totalHealth ?? 0,
           isDeficit: Boolean(this.projectionHealth.isDeficit),
@@ -3989,6 +4087,16 @@ function cashFlowApp() {
         diningPayable,
         debtCount: this.dashboard?.card4_dining?.combined?.debtCount || 0,
         surplusCount: this.dashboard?.card4_dining?.combined?.surplusCount || 0,
+        cashLayers: this.dashboard?.card1_cash?.cashLayers || {
+          lockedVaultCash: 0,
+          lockedVaultCount: 0,
+          lockedVaultNames: [],
+          operatingCash: totalActualCash,
+          personalSpendCash: 0,
+          operatingObligations: supplierDebt + diningPayable,
+          operatingCushion: totalActualCash - supplierDebt - diningPayable,
+          totalOutsideReceivables: diningReceivable
+        },
         totalUpcomingIncome: 0,
         totalUpcomingExpense: 0,
         projectedBalance,
