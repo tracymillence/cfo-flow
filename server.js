@@ -885,8 +885,11 @@ function calculateDiningGroup(bills, settlements, members) {
       groupOwner.mealCount += 1;
     }
 
+    // QUAN TRỌNG: Chuyển Mongoose Document sang plain object bằng toObject() trước khi spread
+    // (nếu spread trực tiếp Mongoose Document sẽ mất _id, mealTitle, splits... làm mất hiển thị danh sách hóa đơn!)
+    const plainBill = (b && typeof b.toObject === 'function') ? b.toObject() : b;
     return {
-      ...b,
+      ...plainBill,
       effectiveMyShare,
       hasDuplicateOwnerSplit: (baseMyShare > 0 || hasMeSplit) && hasLegacyOwnerSplit
     };
@@ -3721,7 +3724,7 @@ async function normalizeAndValidateDiningBillSplits(rawSplits, rawMyShare, numTo
   const otherSplits = [];
 
   for (const rawSp of inputSplits) {
-    const sp = { ...rawSp };
+    const sp = (rawSp && typeof rawSp.toObject === 'function') ? rawSp.toObject() : { ...rawSp };
     const amt = Math.max(0, Number(sp.amount) || 0);
     if (sp.isMe || normalizeKey(sp.personName) === 'toi') {
       continue;
