@@ -3073,7 +3073,7 @@ app.post('/api/upcoming/:id/complete', authenticateToken, requirePermission('man
       const remaining = getDebtRemainingAmount(debt);
       const finalAmount = amount !== undefined ? Math.max(0, Number(amount) || 0) : remaining;
       const finalDate = (date || new Date().toISOString().slice(0, 10)).trim();
-      const cleanAcc = (accountName || debt.settledAccount || 'Vietcombank').trim();
+      const cleanAcc = accountName !== undefined ? String(accountName || '').trim() : String(debt.settledAccount || '').trim();
       const shouldSync = syncToAccount !== false && Boolean(cleanAcc);
 
       if (finalAmount > 0 && finalAmount < remaining) {
@@ -3242,8 +3242,69 @@ app.delete('/api/upcoming/:id', authenticateToken, requirePermission('manageTran
   }
 });
 
-// ==================== 4. SỔ NỢ 2 CHIỀU (CRUD, CÓ HẠN/KHÔNG HẠN, TRẢ TỪNG PHẦN & ĐỒNG BỘ NGÂN HÀNG) ====================
-async function recordPartialDebtPayment(debt, { payAmount, accountName, syncToAccount = true, dateStr, note = '' } = {}) {
+// ==================== 4. SỔ NỢ 2 CHIỀU (CRUD, CÓ HẠN/KHÔNG HẠN, PHÁT SINH NH, TRẢ TỪNG PHẦN & ĐỒNG BỘ NGÂN HÀNG) ====================
+// Đồng bộ giao dịch PHÁT SINH lúc tạo/sửa khoản nợ:
+// - Nếu chọn ngân hàng (originAccount !== ''):
+//     + Họ nợ tôi (receivable): mình cho họ mượn -> TRỪ (-amount) khỏi ngân hàng
+//     + Tôi nợ họ (payable): mình vay tiền họ -> CỘNG (+amount) vào ngân hàng
+// - Nếu bỏ trống (originAccount === ''): chỉ ghi sổ nợ, KHÔNG thay đổi số dư ngân hàng
+async function applyDebtOriginState(debt, { originAccount = '', originDate = '', prevAmount = null, prevType = null } = {}) {
+  const cleanAcc = String(originAccount || '').trim();
+  const txDate = String(originDate || debt.originDate || new Date().toISOString().slice(0, 10)).trim();
+  const totalAmt = Math.max(0, Number(debt.amount) || 0);
+  const isReceivable = debt.type === 'receivable';
+
+  // Hoàn tác giao dịch phát sinh cũ nếu trước đó đã từng đồng bộ ngân hàng
+  if (debt.originAccountSynced) {
+    if (debt.originTransactionId) {
+      const oldTx = await Transaction.findById(debt.originTransactionId);
+      if (oldTx) {
+        await adjustAccountBalance(oldTx.accountName, oldTx.type === 'income' ? -oldTx.amount : oldTx.amount);
+        await Transaction.findByIdAndDelete(oldTx._id);
+      }
+    } else if (debt.originAccount) {
+      const revAmt = prevAmount !== null ? Math.max(0, Number(prevAmount) || 0) : totalAmt;
+      const revIsRec = prevType !== null ? prevType === 'receivable' : isReceivable;
+      if (revAmt > 0) {
+        // Receivable lúc phát sinh đã trừ (-amt) -> hoàn tác cộng (+amt); Payable lúc phát sinh đã cộng (+amt) -> hoàn tác trừ (-amt)
+        await adjustAccountBalance(debt.originAccount, revIsRec ? revAmt : -revAmt);
+      }
+    }
+    debt.originAccountSynced = false;
+    debt.originTransactionId = null;
+  }
+
+  if (cleanAcc && totalAmt > 0) {
+    // Cho vay (receivable) -> tiền rời ví (-totalAmt); Đi vay (payable) -> tiền vào ví (+totalAmt)
+    const delta = isReceivable ? -totalAmt : totalAmt;
+    const updatedAcc = await adjustAccountBalance(cleanAcc, delta);
+    const accHubRole = updatedAcc?.hubRole || debt.hubRole || 'hub4_personal';
+    const tx = await Transaction.create({
+      date: txDate,
+      title: isReceivable
+        ? `Cho mượn / Ghi nợ: ${debt.personName}${debt.note ? ' (' + debt.note + ')' : ''}`
+        : `Vay tiền / Ghi nợ: ${debt.personName}${debt.note ? ' (' + debt.note + ')' : ''}`,
+      amount: totalAmt,
+      type: isReceivable ? 'expense' : 'income',
+      accountName: cleanAcc,
+      category: isReceivable ? 'Cho vay / Mượn tiền' : 'Vay mượn cá nhân',
+      hubRole: accHubRole,
+      impactsWeeklyLimit: false,
+      notes: debt.note ? `${debt.note} • [Phát sinh Sổ Nợ 2 Chiều]` : '[Phát sinh Sổ Nợ 2 Chiều]'
+    });
+    debt.originAccount = cleanAcc;
+    debt.originDate = txDate;
+    debt.originTransactionId = tx._id;
+    debt.originAccountSynced = true;
+  } else {
+    debt.originAccount = '';
+    debt.originDate = cleanAcc ? txDate : '';
+    debt.originTransactionId = null;
+    debt.originAccountSynced = false;
+  }
+}
+
+async function recordPartialDebtPayment(debt, { payAmount, accountName = '', syncToAccount = true, dateStr, note = '' } = {}) {
   const remaining = getDebtRemainingAmount(debt);
   const amt = Math.max(0, Number(payAmount) || 0);
   if (amt <= 0) {
@@ -3257,7 +3318,8 @@ async function recordPartialDebtPayment(debt, { payAmount, accountName, syncToAc
     throw err;
   }
 
-  const targetAcc = (accountName || debt.settledAccount || 'Vietcombank').trim();
+  // Tôn trọng tuyệt đối lựa chọn BỎ TRỐNG ngân hàng (accountName === '' -> không tự fallback về Vietcombank!)
+  const targetAcc = String(accountName || '').trim();
   const txDate = dateStr || new Date().toISOString().slice(0, 10);
   const isReceivable = debt.type === 'receivable';
 
@@ -3296,7 +3358,7 @@ async function recordPartialDebtPayment(debt, { payAmount, accountName, syncToAc
 
   const newPaid = safeMath.add(Number(debt.paidAmount) || 0, amt);
   debt.paidAmount = Math.min(Number(debt.amount) || 0, newPaid);
-  debt.settledAccount = targetAcc;
+  if (targetAcc) debt.settledAccount = targetAcc;
 
   if (debt.paidAmount >= (Number(debt.amount) || 0) - 0.5) {
     debt.paidAmount = Number(debt.amount) || 0;
@@ -3305,9 +3367,11 @@ async function recordPartialDebtPayment(debt, { payAmount, accountName, syncToAc
   }
 }
 
-async function applyDebtSettlementState(debt, { targetStatus, accountName, syncToAccount = true, dateStr } = {}) {
+async function applyDebtSettlementState(debt, { targetStatus, accountName = '', syncToAccount = true, dateStr } = {}) {
   const nextPaid = targetStatus === 'paid';
-  const targetAcc = (accountName || debt.settledAccount || 'Vietcombank').trim();
+  // Tôn trọng lựa chọn bỏ trống ngân hàng (accountName === '' -> không trừ/cộng NH)
+  const targetAcc = String(accountName || '').trim();
+  const shouldSync = syncToAccount !== false && Boolean(targetAcc);
   const totalAmt = Math.max(0, Number(debt.amount) || 0);
   const partialSum = (debt.partialPayments || []).reduce((s, p) => safeMath.add(s, Number(p.amount) || 0), 0);
   const txDate = dateStr || debt.paidDate || new Date().toISOString().slice(0, 10);
@@ -3324,8 +3388,8 @@ async function applyDebtSettlementState(debt, { targetStatus, accountName, syncT
         }
       } else {
         const prevSettled = Math.max(0, safeMath.subtract(totalAmt, partialSum));
-        if (prevSettled > 0) {
-          await adjustAccountBalance(debt.settledAccount || 'Vietcombank', isReceivable ? -prevSettled : prevSettled);
+        if (prevSettled > 0 && debt.settledAccount) {
+          await adjustAccountBalance(debt.settledAccount, isReceivable ? -prevSettled : prevSettled);
         }
       }
       debt.accountSynced = false;
@@ -3333,7 +3397,7 @@ async function applyDebtSettlementState(debt, { targetStatus, accountName, syncT
     }
 
     const settleAmt = Math.max(0, safeMath.subtract(totalAmt, partialSum));
-    if (syncToAccount && settleAmt > 0) {
+    if (shouldSync && settleAmt > 0) {
       const delta = isReceivable ? settleAmt : -settleAmt;
       const updatedAcc = await adjustAccountBalance(targetAcc, delta);
       const accHubRole = updatedAcc?.hubRole || debt.hubRole || 'hub4_personal';
@@ -3356,7 +3420,7 @@ async function applyDebtSettlementState(debt, { targetStatus, accountName, syncT
 
     debt.paidAmount = totalAmt;
     debt.status = 'paid';
-    debt.settledAccount = targetAcc;
+    debt.settledAccount = shouldSync ? targetAcc : '';
     debt.paidDate = txDate;
   } else {
     // Hoàn tác về Chờ trả (pending) — giữ nguyên các đợt trả từng phần trước đó
@@ -3368,16 +3432,16 @@ async function applyDebtSettlementState(debt, { targetStatus, accountName, syncT
             await adjustAccountBalance(oldTx.accountName, oldTx.type === 'income' ? -oldTx.amount : oldTx.amount);
           }
           await Transaction.findByIdAndDelete(oldTx._id);
-        } else if (syncToAccount !== false) {
+        } else if (syncToAccount !== false && debt.settledAccount) {
           const prevSettled = Math.max(0, safeMath.subtract(totalAmt, partialSum));
           if (prevSettled > 0) {
-            await adjustAccountBalance(debt.settledAccount || 'Vietcombank', isReceivable ? -prevSettled : prevSettled);
+            await adjustAccountBalance(debt.settledAccount, isReceivable ? -prevSettled : prevSettled);
           }
         }
-      } else if (syncToAccount !== false) {
+      } else if (syncToAccount !== false && debt.settledAccount) {
         const prevSettled = Math.max(0, safeMath.subtract(totalAmt, partialSum));
         if (prevSettled > 0) {
-          await adjustAccountBalance(debt.settledAccount || 'Vietcombank', isReceivable ? -prevSettled : prevSettled);
+          await adjustAccountBalance(debt.settledAccount, isReceivable ? -prevSettled : prevSettled);
         }
       }
       debt.accountSynced = false;
@@ -3386,7 +3450,7 @@ async function applyDebtSettlementState(debt, { targetStatus, accountName, syncT
     }
     debt.paidAmount = Math.min(totalAmt, partialSum);
     debt.status = 'pending';
-    if (accountName) debt.settledAccount = targetAcc;
+    if (accountName !== undefined) debt.settledAccount = targetAcc;
   }
 }
 
@@ -3401,7 +3465,11 @@ app.get('/api/debts', authenticateToken, async (req, res) => {
 
 app.post('/api/debts', authenticateToken, requirePermission('manageDebts'), async (req, res) => {
   try {
-    const { personName, amount, type, termType, dueDate, hubRole, note, status, settledAccount, syncToAccount, paidDate } = req.body;
+    const {
+      personName, amount, type, termType, dueDate, hubRole, note,
+      status, settledAccount, syncToAccount, paidDate,
+      originAccount, originDate
+    } = req.body;
     if (!personName || !personName.trim()) {
       return res.status(400).json({ success: false, message: 'Vui lòng nhập tên đối tượng nợ' });
     }
@@ -3411,6 +3479,8 @@ app.post('/api/debts', authenticateToken, requirePermission('manageDebts'), asyn
       : '';
     const validHubs = ['hub1_income', 'hub2_dining', 'hub3_family', 'hub4_personal'];
     const resolvedHub = validHubs.includes(hubRole) ? hubRole : 'hub4_personal';
+    const cleanSettledAcc = String(settledAccount || '').trim();
+    const cleanOriginAcc = String(originAccount || '').trim();
 
     const debt = new Debt({
       personName: personName.trim(),
@@ -3420,16 +3490,26 @@ app.post('/api/debts', authenticateToken, requirePermission('manageDebts'), asyn
       termType: resolvedTermType,
       dueDate: cleanDueDate,
       hubRole: resolvedHub,
-      settledAccount: settledAccount || 'Vietcombank',
+      settledAccount: cleanSettledAcc,
+      originAccount: cleanOriginAcc,
+      originDate: originDate ? String(originDate).trim() : '',
       note: note || '',
       status: 'pending'
     });
 
+    // Đồng bộ ngân hàng PHÁT SINH lúc tạo khoản nợ nếu người dùng chọn ngân hàng (bỏ trống -> không đụng NH)
+    if (cleanOriginAcc) {
+      await applyDebtOriginState(debt, {
+        originAccount: cleanOriginAcc,
+        originDate: originDate || new Date().toISOString().slice(0, 10)
+      });
+    }
+
     if (status === 'paid') {
       await applyDebtSettlementState(debt, {
         targetStatus: 'paid',
-        accountName: settledAccount || 'Vietcombank',
-        syncToAccount: syncToAccount !== false,
+        accountName: cleanSettledAcc,
+        syncToAccount: syncToAccount !== false && Boolean(cleanSettledAcc),
         dateStr: paidDate || cleanDueDate || new Date().toISOString().slice(0, 10)
       });
     }
@@ -3443,9 +3523,18 @@ app.post('/api/debts', authenticateToken, requirePermission('manageDebts'), asyn
 
 app.put('/api/debts/:id', authenticateToken, requirePermission('manageDebts'), async (req, res) => {
   try {
-    const { personName, amount, type, termType, dueDate, hubRole, note, status, settledAccount, syncToAccount, paidDate } = req.body;
+    const {
+      personName, amount, type, termType, dueDate, hubRole, note,
+      status, settledAccount, syncToAccount, paidDate,
+      originAccount, originDate
+    } = req.body;
     const debt = await Debt.findById(req.params.id);
     if (!debt) return res.status(404).json({ success: false, message: 'Không tìm thấy khoản nợ' });
+
+    const prevAmount = Number(debt.amount) || 0;
+    const prevType = debt.type;
+    const prevOriginAcc = debt.originAccount || '';
+    const prevOriginDate = debt.originDate || '';
 
     if (personName) debt.personName = personName.trim();
     if (amount !== undefined) debt.amount = Math.max(0, Number(amount) || 0);
@@ -3466,11 +3555,32 @@ app.put('/api/debts/:id', authenticateToken, requirePermission('manageDebts'), a
     if (validHubs.includes(hubRole)) debt.hubRole = hubRole;
     if (note !== undefined) debt.note = note;
 
+    // Cập nhật giao dịch phát sinh nếu người dùng đổi ngân hàng phát sinh / số tiền / chiều nợ / ngày phát sinh
+    const nextOriginAcc = originAccount !== undefined ? String(originAccount || '').trim() : prevOriginAcc;
+    const nextOriginDate = originDate !== undefined ? String(originDate || '').trim() : prevOriginDate;
+    const originChanged = (
+      nextOriginAcc !== prevOriginAcc ||
+      (nextOriginAcc && nextOriginDate !== prevOriginDate) ||
+      (debt.originAccountSynced && (Number(debt.amount) !== prevAmount || debt.type !== prevType))
+    );
+    if (originChanged) {
+      await applyDebtOriginState(debt, {
+        originAccount: nextOriginAcc,
+        originDate: nextOriginDate || new Date().toISOString().slice(0, 10),
+        prevAmount,
+        prevType
+      });
+    }
+
     const targetStatus = status || debt.status;
+    const nextSettledAcc = settledAccount !== undefined ? String(settledAccount || '').trim() : (debt.settledAccount || '');
+    const shouldSyncSettlement = targetStatus === 'pending'
+      ? true
+      : (syncToAccount !== false && Boolean(nextSettledAcc));
     await applyDebtSettlementState(debt, {
       targetStatus,
-      accountName: settledAccount || debt.settledAccount || 'Vietcombank',
-      syncToAccount: syncToAccount !== false,
+      accountName: nextSettledAcc,
+      syncToAccount: shouldSyncSettlement,
       dateStr: paidDate || debt.paidDate || new Date().toISOString().slice(0, 10)
     });
 
@@ -3491,23 +3601,26 @@ app.post('/api/debts/:id/partial-pay', authenticateToken, requirePermission('man
     }
 
     const { amount, accountName, syncToAccount, date, note } = req.body || {};
+    const cleanAcc = String(accountName || '').trim();
+    const shouldSync = syncToAccount !== false && Boolean(cleanAcc);
     await recordPartialDebtPayment(debt, {
       payAmount: amount,
-      accountName: accountName || debt.settledAccount || 'Vietcombank',
-      syncToAccount: syncToAccount !== false,
+      accountName: cleanAcc,
+      syncToAccount: shouldSync,
       dateStr: date || new Date().toISOString().slice(0, 10),
       note: note || ''
     });
 
     await debt.save();
     const rem = getDebtRemainingAmount(debt);
+    const accTag = shouldSync ? ` qua ${cleanAcc}` : ' (không cộng/trừ NH)';
     res.json({
       success: true,
       debt,
       remainingAmount: rem,
       message: rem <= 0
-        ? `✓ Đã tất toán xong khoản nợ với ${debt.personName}!`
-        : `✓ Đã ${debt.type === 'receivable' ? 'thu' : 'trả'} ${Math.round(Number(amount) || 0).toLocaleString('vi-VN')}đ cho ${debt.personName} (Còn lại: ${Math.round(rem).toLocaleString('vi-VN')}đ)`
+        ? `✓ Đã tất toán xong khoản nợ với ${debt.personName}${accTag}!`
+        : `✓ Đã ${debt.type === 'receivable' ? 'thu' : 'trả'} ${Math.round(Number(amount) || 0).toLocaleString('vi-VN')}đ cho ${debt.personName}${accTag} (Còn lại: ${Math.round(rem).toLocaleString('vi-VN')}đ)`
     });
   } catch (err) {
     res.status(err.statusCode || 400).json({ success: false, message: err.message, error: err.message });
@@ -3521,11 +3634,13 @@ app.patch('/api/debts/:id/toggle-status', authenticateToken, requirePermission('
 
     const { accountName, syncToAccount, date, status } = req.body || {};
     const targetStatus = status ? status : (debt.status === 'paid' ? 'pending' : 'paid');
+    const cleanAcc = accountName !== undefined ? String(accountName || '').trim() : (debt.settledAccount || '');
+    const shouldSync = targetStatus === 'pending' ? (syncToAccount !== false) : (syncToAccount !== false && Boolean(cleanAcc));
 
     await applyDebtSettlementState(debt, {
       targetStatus,
-      accountName: accountName || debt.settledAccount || 'Vietcombank',
-      syncToAccount: syncToAccount !== false,
+      accountName: cleanAcc,
+      syncToAccount: shouldSync,
       dateStr: date || new Date().toISOString().slice(0, 10)
     });
 
@@ -3534,7 +3649,9 @@ app.patch('/api/debts/:id/toggle-status', authenticateToken, requirePermission('
       success: true,
       debt,
       message: debt.status === 'paid'
-        ? `✓ Đã tất toán khoản nợ của ${debt.personName} (${debt.type === 'receivable' ? 'Cộng vào' : 'Trừ từ'} ${debt.settledAccount})!`
+        ? (debt.settledAccount
+          ? `✓ Đã tất toán khoản nợ của ${debt.personName} (${debt.type === 'receivable' ? 'Cộng vào' : 'Trừ từ'} ${debt.settledAccount})!`
+          : `✓ Đã đánh dấu tất toán khoản nợ của ${debt.personName} (không cộng/trừ ngân hàng)!`)
         : `↩️ Đã chuyển khoản nợ của ${debt.personName} về trạng thái Chờ trả!`
     });
   } catch (err) {
@@ -3542,7 +3659,7 @@ app.patch('/api/debts/:id/toggle-status', authenticateToken, requirePermission('
   }
 });
 
-// Chuyển trạng thái hàng loạt cho Sổ Nợ 2 Chiều (kèm cộng/trừ tài khoản ngân hàng thực tế)
+// Chuyển trạng thái hàng loạt cho Sổ Nợ 2 Chiều (hỗ trợ chọn ngân hàng HOẶC bỏ trống)
 app.post('/api/debts/batch-settle', authenticateToken, requirePermission('manageDebts'), async (req, res) => {
   try {
     const { debtIds, action, accountName, syncToAccount, date } = req.body;
@@ -3550,8 +3667,8 @@ app.post('/api/debts/batch-settle', authenticateToken, requirePermission('manage
       return res.status(400).json({ success: false, message: 'Vui lòng chọn ít nhất 1 khoản nợ' });
     }
     const targetStatus = action === 'pending' ? 'pending' : 'paid';
-    const targetAcc = (accountName || 'Vietcombank').trim();
-    const shouldSync = syncToAccount !== false;
+    const targetAcc = String(accountName || '').trim();
+    const shouldSync = targetStatus === 'pending' ? (syncToAccount !== false) : (syncToAccount !== false && Boolean(targetAcc));
     const txDate = date || new Date().toISOString().slice(0, 10);
 
     const debts = await Debt.find({ _id: { $in: debtIds } });
@@ -3575,7 +3692,9 @@ app.post('/api/debts/batch-settle', authenticateToken, requirePermission('manage
       success: true,
       processedCount,
       message: targetStatus === 'paid'
-        ? `✓ Đã tất toán ${processedCount} khoản nợ qua tài khoản ${targetAcc}!`
+        ? (shouldSync
+          ? `✓ Đã tất toán ${processedCount} khoản nợ qua tài khoản ${targetAcc}!`
+          : `✓ Đã tất toán ${processedCount} khoản nợ (không cộng/trừ ngân hàng)!`)
         : `↩️ Đã chuyển ${processedCount} khoản nợ về trạng thái Chờ trả!`
     });
   } catch (err) {
@@ -3587,6 +3706,11 @@ app.delete('/api/debts/:id', authenticateToken, requirePermission('manageDebts')
   try {
     const debt = await Debt.findById(req.params.id);
     if (!debt) return res.status(404).json({ success: false, message: 'Không tìm thấy khoản nợ' });
+
+    // Hoàn tác giao dịch phát sinh ban đầu (nếu có chọn ngân hàng lúc tạo khoản nợ)
+    if (debt.originAccountSynced) {
+      await applyDebtOriginState(debt, { originAccount: '' });
+    }
 
     // Nếu khoản nợ đã từng cộng/trừ vào tài khoản ngân hàng (tất toán hoặc trả từng phần), hoàn tác trước khi xóa
     if (debt.status === 'paid' && debt.accountSynced) {

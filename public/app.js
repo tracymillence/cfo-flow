@@ -255,8 +255,10 @@ function cashFlowApp() {
       amount: '',
       dueDate: new Date().toISOString().slice(0, 10),
       hubRole: 'hub4_personal',
+      originAccount: '', // Ngân hàng phát sinh lúc tạo nợ (mặc định bỏ trống để không trừ/cộng nhầm nợ cũ)
+      originDate: new Date().toISOString().slice(0, 10),
       status: 'pending',
-      settledAccount: 'Vietcombank',
+      settledAccount: '',
       syncToAccount: true,
       note: ''
     },
@@ -2517,7 +2519,7 @@ function cashFlowApp() {
     },
 
     openDebtModal(debt = null) {
-      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || 'Vietcombank';
+      const todayStr = new Date().toISOString().slice(0, 10);
       if (debt) {
         this.editingDebtId = debt._id;
         const resolvedTerm = this.isDebtTimedClient(debt) ? 'timed' : 'open_ended';
@@ -2526,11 +2528,13 @@ function cashFlowApp() {
           termType: resolvedTerm,
           personName: debt.personName,
           amount: debt.amount,
-          dueDate: debt.dueDate || new Date().toISOString().slice(0, 10),
+          dueDate: debt.dueDate || todayStr,
           hubRole: debt.hubRole || 'hub4_personal',
+          originAccount: debt.originAccount || '',
+          originDate: debt.originDate || todayStr,
           status: debt.status || 'pending',
-          settledAccount: debt.settledAccount || defaultAcc,
-          syncToAccount: debt.status === 'paid' ? Boolean(debt.accountSynced) : true,
+          settledAccount: debt.settledAccount || '',
+          syncToAccount: debt.status === 'paid' ? Boolean(debt.accountSynced) : Boolean(debt.settledAccount),
           note: debt.note || ''
         };
       } else {
@@ -2540,11 +2544,13 @@ function cashFlowApp() {
           termType: 'timed',
           personName: '',
           amount: '',
-          dueDate: new Date().toISOString().slice(0, 10),
+          dueDate: todayStr,
           hubRole: 'hub4_personal',
+          originAccount: '', // Mặc định bỏ trống; chọn ngân hàng nếu là khoản vay/cho mượn MỚI phát sinh hôm nay
+          originDate: todayStr,
           status: 'pending',
-          settledAccount: defaultAcc,
-          syncToAccount: true,
+          settledAccount: '',
+          syncToAccount: false,
           note: ''
         };
       }
@@ -2552,18 +2558,20 @@ function cashFlowApp() {
     },
 
     copyDebt(debt) {
-      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || 'Vietcombank';
+      const todayStr = new Date().toISOString().slice(0, 10);
       this.editingDebtId = null;
       this.debtForm = {
         type: debt.type,
         termType: this.isDebtTimedClient(debt) ? 'timed' : 'open_ended',
         personName: debt.personName + ' (Bản sao)',
         amount: debt.amount,
-        dueDate: debt.dueDate || new Date().toISOString().slice(0, 10),
+        dueDate: debt.dueDate || todayStr,
         hubRole: debt.hubRole || 'hub4_personal',
+        originAccount: '', // Bản sao mặc định bỏ trống ngân hàng phát sinh để tránh trừ/cộng nhầm
+        originDate: todayStr,
         status: 'pending',
-        settledAccount: debt.settledAccount || defaultAcc,
-        syncToAccount: true,
+        settledAccount: '',
+        syncToAccount: false,
         note: debt.note || ''
       };
       this.modals.debt = true;
@@ -2585,13 +2593,32 @@ function cashFlowApp() {
           return;
         }
 
+        // Phanh an toàn Két Đóng Băng nếu rút tiền ra (cho mượn từ Két Khóa, hoặc tất toán nợ phải trả từ Két Khóa)
+        if (this.debtForm.originAccount && this.debtForm.type === 'receivable') {
+          const originAccObj = this.getAccountByName(this.debtForm.originAccount);
+          if (originAccObj && originAccObj.isLockedVault) {
+            const ok = confirm(`🔒 CẢNH BÁO KÉT ĐÓNG BĂNG!\n\nBạn đang trích ${this.formatVND(this.debtForm.amount)} cho "${this.debtForm.personName}" mượn TỪ tài khoản Két Đóng Băng "${this.debtForm.originAccount}".\n\nBạn có chắc chắn muốn tiếp tục không?`);
+            if (!ok) return;
+          }
+        }
+        if (this.debtForm.status === 'paid' && this.debtForm.settledAccount && this.debtForm.type === 'payable') {
+          const settleAccObj = this.getAccountByName(this.debtForm.settledAccount);
+          if (settleAccObj && settleAccObj.isLockedVault) {
+            const ok = confirm(`🔒 CẢNH BÁO KÉT ĐÓNG BĂNG!\n\nBạn đang trích tiền trả nợ "${this.debtForm.personName}" TỪ tài khoản Két Đóng Băng "${this.debtForm.settledAccount}".\n\nBạn có chắc chắn muốn tiếp tục không?`);
+            if (!ok) return;
+          }
+        }
+
         const url = this.editingDebtId ? `/api/debts/${this.editingDebtId}` : '/api/debts';
         const method = this.editingDebtId ? 'PUT' : 'POST';
 
         const payload = {
           ...this.debtForm,
           dueDate: this.debtForm.termType === 'timed' ? this.debtForm.dueDate : '',
-          syncToAccount: Boolean(this.debtForm.settledAccount)
+          originAccount: this.debtForm.originAccount || '',
+          originDate: this.debtForm.originAccount ? (this.debtForm.originDate || new Date().toISOString().slice(0, 10)) : '',
+          settledAccount: this.debtForm.settledAccount || '',
+          syncToAccount: this.debtForm.status === 'paid' ? Boolean((this.debtForm.settledAccount || '').trim()) : true
         };
 
         const res = await this.authFetch(url, {
@@ -2616,7 +2643,7 @@ function cashFlowApp() {
 
     openDebtPartialModal(debt) {
       if (!debt || debt.status === 'paid') return;
-      const defaultAcc = debt.settledAccount || (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || 'Vietcombank';
+      const defaultAcc = debt.settledAccount || (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || '';
       const rem = this.getDebtRemaining(debt);
       this.debtPartialForm = {
         debtId: debt._id,
@@ -2647,15 +2674,24 @@ function cashFlowApp() {
         return;
       }
 
+      if (this.debtPartialForm.type === 'payable' && this.debtPartialForm.accountName) {
+        const accObj = this.getAccountByName(this.debtPartialForm.accountName);
+        if (accObj && accObj.isLockedVault) {
+          const ok = confirm(`🔒 CẢNH BÁO KÉT ĐÓNG BĂNG!\n\nBạn đang trích ${this.formatVND(amt)} trả nợ "${this.debtPartialForm.personName}" TỪ tài khoản Két Đóng Băng "${this.debtPartialForm.accountName}".\n\nBạn có chắc chắn muốn tiếp tục không?`);
+          if (!ok) return;
+        }
+      }
+
       this.debtPartialForm.loading = true;
       try {
+        const cleanAcc = (this.debtPartialForm.accountName || '').trim();
         const res = await this.authFetch(`/api/debts/${this.debtPartialForm.debtId}/partial-pay`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             amount: amt,
-            accountName: this.debtPartialForm.accountName,
-            syncToAccount: Boolean(this.debtPartialForm.accountName) && this.debtPartialForm.syncToAccount,
+            accountName: cleanAcc,
+            syncToAccount: Boolean(cleanAcc),
             date: this.debtPartialForm.date,
             note: this.debtPartialForm.note
           })
@@ -2738,7 +2774,7 @@ function cashFlowApp() {
       const all = this.dashboard?.allDebts || [];
       const idSet = new Set(ids);
       const targetDebts = all.filter(d => idSet.has(String(d._id)));
-      const defaultAcc = preferredAccount || (this.dashboard?.accounts?.list && this.dashboard.accounts.list[0]?.name) || 'Vietcombank';
+      const defaultAcc = preferredAccount || (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || '';
 
       let recCount = 0;
       let recAmt = 0;
@@ -2792,17 +2828,25 @@ function cashFlowApp() {
 
     async submitDebtSettlement() {
       if (this.debtSettlementForm.loading) return;
+      const act = this.debtSettlementForm.action || this.debtSettlementForm.targetStatus || 'paid';
+      const cleanAcc = (this.debtSettlementForm.accountName || '').trim();
+      if (act === 'paid' && cleanAcc && this.debtSettlementForm.payableAmount > 0) {
+        const accObj = this.getAccountByName(cleanAcc);
+        if (accObj && accObj.isLockedVault) {
+          const ok = confirm(`🔒 CẢNH BÁO KÉT ĐÓNG BĂNG!\n\nBạn đang trích tiền trả nợ (${this.formatVND(this.debtSettlementForm.payableAmount)}) TỪ tài khoản Két Đóng Băng "${cleanAcc}".\n\nBạn có chắc chắn muốn tiếp tục không?`);
+          if (!ok) return;
+        }
+      }
       this.debtSettlementForm.loading = true;
       try {
-        const act = this.debtSettlementForm.action || this.debtSettlementForm.targetStatus || 'paid';
-        const shouldSync = act === 'pending' ? true : Boolean(this.debtSettlementForm.accountName);
+        const shouldSync = act === 'pending' ? true : Boolean(cleanAcc);
         const res = await this.authFetch('/api/debts/batch-settle', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             debtIds: this.debtSettlementForm.debtIds,
             action: act,
-            accountName: this.debtSettlementForm.accountName || '',
+            accountName: cleanAcc,
             syncToAccount: shouldSync,
             date: this.debtSettlementForm.date
           })
@@ -4067,7 +4111,7 @@ function cashFlowApp() {
         this.paySupplierDebtFromTimeline(item);
         return;
       }
-      const defaultAcc = item.accountName || (this.dashboard?.accounts?.list && this.dashboard.accounts.list[0]?.name) || 'Vietcombank';
+      const defaultAcc = item.accountName || (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || '';
       this.upcomingCompleteModal = {
         id: item._id,
         title: item.title || '',
@@ -4092,9 +4136,14 @@ function cashFlowApp() {
         alert('Vui lòng nhập số tiền hợp lệ lớn hơn 0đ!');
         return;
       }
-      if (modal.syncToAccount && !modal.accountName) {
-        alert('Vui lòng chọn ngân hàng để hạch toán tiền!');
-        return;
+      const cleanAcc = (modal.accountName || '').trim();
+      const effectiveSync = Boolean(modal.syncToAccount && cleanAcc);
+      if (modal.type === 'expense' && effectiveSync) {
+        const accObj = this.getAccountByName(cleanAcc);
+        if (accObj && accObj.isLockedVault) {
+          const ok = confirm(`🔒 CẢNH BÁO KÉT ĐÓNG BĂNG!\n\nBạn đang trích ${this.formatVND(finalAmt)} cho "${modal.title}" TỪ tài khoản Két Đóng Băng "${cleanAcc}".\n\nBạn có chắc chắn muốn tiếp tục không?`);
+          if (!ok) return;
+        }
       }
 
       modal.loading = true;
@@ -4103,8 +4152,8 @@ function cashFlowApp() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            accountName: modal.accountName,
-            syncToAccount: modal.syncToAccount,
+            accountName: effectiveSync ? cleanAcc : '',
+            syncToAccount: effectiveSync,
             amount: finalAmt,
             date: modal.date,
             hubRole: modal.hubRole,

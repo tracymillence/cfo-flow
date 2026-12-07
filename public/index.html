@@ -2680,10 +2680,16 @@
                               :class="isDebtTimedClient(d) ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70' : 'bg-purple-50 text-purple-700 border border-purple-200/70'"
                               x-text="isDebtTimedClient(d) ? '📅 Có hạn' : '♾️ Không hạn'"></span>
                         <strong class="text-xs font-bold text-slate-900" x-text="d.personName"></strong>
+                        <span x-show="d.originAccountSynced && d.originAccount"
+                              class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200/80 text-[10px] font-semibold flex items-center gap-1"
+                              title="Khoản nợ đã đồng bộ cộng/trừ vào tài khoản này lúc phát sinh">
+                          <i class="fa-solid fa-building-columns text-[9px] text-slate-500"></i>
+                          <span x-text="'Phát sinh: ' + d.originAccount"></span>
+                        </span>
                         <span x-show="d.status === 'paid' && d.settledAccount"
                               class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200/60 text-[10px] font-semibold flex items-center gap-1">
                           <i class="fa-solid fa-building-columns text-[9px]"></i>
-                          <span x-text="d.settledAccount"></span>
+                          <span x-text="'Tất toán: ' + d.settledAccount"></span>
                         </span>
                       </div>
                       <p class="text-[10px] text-slate-500 mt-0.5 truncate"
@@ -4261,7 +4267,7 @@
   <!-- MODAL: SỔ NỢ 2 CHIỀU -->
   <div x-show="modals.debt" x-cloak
        class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl border border-slate-200 p-6 max-w-sm w-full shadow-modal space-y-4"
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 max-w-md w-full shadow-modal space-y-4 max-h-[90vh] overflow-y-auto"
          @click.away="modals.debt = false">
       <div class="flex items-center justify-between pb-3 border-b border-slate-100">
         <h3 class="text-sm font-bold text-slate-900" x-text="editingDebtId ? 'Chỉnh Sửa Khoản Nợ' : 'Thêm Khoản Nợ Mới'"></h3>
@@ -4343,6 +4349,27 @@
                  class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
         </div>
 
+        <!-- Ngân hàng phát sinh lúc tạo khoản nợ (hoặc bỏ trống) -->
+        <div class="p-3 rounded-xl bg-sky-50/70 border border-sky-200/80 space-y-2">
+          <label class="block text-[11px] font-bold text-sky-950"
+                 x-text="debtForm.type === 'receivable' ? '🏦 Ngân hàng phát sinh lúc cho mượn (hoặc bỏ trống):' : '🏦 Ngân hàng nhận tiền lúc đi vay (hoặc bỏ trống):'"></label>
+          <select x-model="debtForm.originAccount"
+                  class="w-full px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-600">
+            <option value="">-- Bỏ trống (Chỉ ghi sổ nợ, không cộng/trừ NH) --</option>
+            <template x-for="acc in (dashboard.accounts?.list || [])" :key="acc._id">
+              <option :value="acc.name" x-text="(acc.isLockedVault ? '🔒 ' : '') + acc.name + ' (Dư: ' + formatVND(acc.balance) + ')'"></option>
+            </template>
+          </select>
+          <div x-show="debtForm.originAccount" class="flex items-center gap-2 pt-0.5">
+            <label class="text-[10px] font-semibold text-sky-900 shrink-0">Ngày phát sinh:</label>
+            <input type="date" x-model="debtForm.originDate"
+                   class="flex-1 px-2.5 py-1 rounded-lg border border-sky-200 bg-white text-xs focus:ring-1 focus:ring-sky-600 focus:outline-none">
+          </div>
+          <p class="text-[10px] leading-snug"
+             :class="debtForm.originAccount ? 'text-sky-900 font-semibold' : 'text-slate-500'"
+             x-text="!debtForm.originAccount ? '📝 Bỏ trống khi nhập lại khoản nợ cũ (không làm thay đổi số dư ngân hàng).' : (debtForm.type === 'receivable' ? '💸 Chọn ngân hàng: Tự động TRỪ tiền khỏi ' + debtForm.originAccount + ' & ghi vào Sổ Giao Dịch.' : '💰 Chọn ngân hàng: Tự động CỘNG tiền vào ' + debtForm.originAccount + ' & ghi vào Sổ Giao Dịch.')"></p>
+        </div>
+
         <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
           <label class="block text-[11px] font-semibold text-slate-700">Trạng thái tất toán:</label>
           <div class="grid grid-cols-2 gap-2">
@@ -4351,7 +4378,7 @@
                     :class="debtForm.status !== 'paid' ? 'bg-amber-500 border-amber-600 text-white' : 'bg-white border-slate-200 text-slate-600'">
               Chờ Trả
             </button>
-            <button type="button" @click="debtForm.status = 'paid'; if (!debtForm.settledAccount) debtForm.settledAccount = defaultBankAccountName()"
+            <button type="button" @click="debtForm.status = 'paid'"
                     class="py-1.5 rounded-lg text-xs font-bold border transition text-center cursor-pointer"
                     :class="debtForm.status === 'paid' ? 'bg-emerald-600 border-emerald-700 text-white' : 'bg-white border-slate-200 text-slate-600'">
               ✓ Đã Xong (Tất toán)
@@ -4360,13 +4387,13 @@
 
           <div x-show="debtForm.status === 'paid'" class="pt-1">
             <label class="block text-[11px] font-semibold text-slate-700 mb-1"
-                   x-text="debtForm.type === 'receivable' ? 'Chọn tài khoản ngân hàng nhận tiền (+):' : 'Chọn tài khoản ngân hàng trích tiền trả (-):'"></label>
+                   x-text="debtForm.type === 'receivable' ? 'Ngân hàng nhận tiền trả nợ (+) hoặc bỏ trống:' : 'Ngân hàng trích tiền trả nợ (-) hoặc bỏ trống:'"></label>
             <select x-model="debtForm.settledAccount"
                     class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-600">
+              <option value="">-- Bỏ trống (Không cộng/trừ Ngân hàng) --</option>
               <template x-for="acc in (dashboard.accounts?.list || [])" :key="acc._id">
-                <option :value="acc.name" x-text="acc.name + ' (Dư: ' + formatVND(acc.balance) + ')'"></option>
+                <option :value="acc.name" x-text="(acc.isLockedVault ? '🔒 ' : '') + acc.name + ' (Dư: ' + formatVND(acc.balance) + ')'"></option>
               </template>
-              <option value="">-- Không đồng bộ số dư ngân hàng --</option>
             </select>
           </div>
         </div>
@@ -4419,13 +4446,13 @@
                    class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
           </div>
           <div>
-            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Tài khoản NH</label>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Tài khoản NH (hoặc bỏ trống)</label>
             <select x-model="debtPartialForm.accountName"
                     class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none">
+              <option value="">-- Bỏ trống (Không trừ/cộng NH) --</option>
               <template x-for="acc in (dashboard.accounts?.list || [])" :key="acc._id">
-                <option :value="acc.name" x-text="(acc.isLockedVault ? '🔒 ' : '') + acc.name"></option>
+                <option :value="acc.name" x-text="(acc.isLockedVault ? '🔒 ' : '') + acc.name + ' (' + formatVND(acc.balance) + ')'"></option>
               </template>
-              <option value="">-- Không trừ/cộng NH --</option>
             </select>
           </div>
         </div>
@@ -6040,8 +6067,9 @@
                      x-text="upcomingCompleteModal.type === 'income' ? 'Chọn ngân hàng / ví nhận tiền (+):' : 'Chọn ngân hàng / ví chi trả (-):'"></label>
               <select x-model="upcomingCompleteModal.accountName"
                       class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 bg-white focus:ring-2 focus:ring-slate-900 focus:outline-none">
+                <option value="">-- Bỏ trống (Không cộng/trừ Ngân hàng) --</option>
                 <template x-for="acc in (dashboard?.accounts?.list || [])" :key="acc._id || acc.name">
-                  <option :value="acc.name" x-text="acc.name + ' (Hiện có: ' + formatVND(acc.balance) + ')'"></option>
+                  <option :value="acc.name" x-text="(acc.isLockedVault ? '🔒 ' : '') + acc.name + ' (Hiện có: ' + formatVND(acc.balance) + ')'"></option>
                 </template>
               </select>
             </div>
@@ -6240,18 +6268,22 @@
           </div>
         </div>
 
-        <div x-show="debtSettlementForm.action === 'paid'" class="space-y-2">
-          <label class="block font-bold text-slate-800">Chọn nguồn tiền / Tài khoản Ngân hàng kết nối:</label>
+        <div x-show="debtSettlementForm.action === 'paid'" class="space-y-2.5">
+          <label class="block font-bold text-slate-800">Ngân hàng phát sinh giao dịch trả/thu nợ (hoặc bỏ trống):</label>
           <select x-model="debtSettlementForm.accountName"
                   class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600">
+            <option value="">-- Bỏ trống (Chỉ đánh dấu Đã Xong, không cộng/trừ NH) --</option>
             <template x-for="acc in (dashboard.accounts?.list || [])" :key="acc._id">
-              <option :value="acc.name" x-text="acc.name + ' — Số dư: ' + formatVND(acc.balance)"></option>
+              <option :value="acc.name" x-text="(acc.isLockedVault ? '🔒 ' : '') + acc.name + ' — Số dư: ' + formatVND(acc.balance)"></option>
             </template>
-            <option value="">-- Chỉ đánh dấu Đã Xong (Không cộng/trừ Ngân hàng) --</option>
           </select>
-          <p class="text-[11px] text-slate-500">
-            ✓ Khi chọn ngân hàng, tiền thu nợ sẽ cộng trực tiếp vào số dư ngân hàng, tiền trả nợ sẽ trừ trực tiếp khỏi ngân hàng và lưu vào Sổ Giao Dịch.
-          </p>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Ngày thanh toán:</label>
+            <input type="date" x-model="debtSettlementForm.date"
+                   class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-purple-600 focus:outline-none">
+          </div>
+          <p class="text-[11px] text-slate-500"
+             x-text="debtSettlementForm.accountName ? ('✓ Tiền thu nợ sẽ cộng vào ' + debtSettlementForm.accountName + ', tiền trả nợ sẽ trừ khỏi ' + debtSettlementForm.accountName + ' & lưu vào Sổ Giao Dịch.') : '📝 Bỏ trống: Chỉ đánh dấu Đã Xong trong Sổ Nợ, không làm thay đổi số dư ngân hàng.'"></p>
         </div>
 
         <div x-show="debtSettlementForm.action === 'pending'"

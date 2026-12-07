@@ -36,10 +36,14 @@ const debtSchema = new mongoose.Schema({
     default: 'pending',
     index: true
   },
-  settledAccount: { type: String, default: 'Vietcombank' },
+  settledAccount: { type: String, default: '' },
   paidDate: { type: String, default: '' },
   accountSynced: { type: Boolean, default: false },
   transactionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Transaction', default: null },
+  originAccount: { type: String, default: '' }, // Ngân hàng phát sinh lúc tạo khoản nợ (bỏ trống nếu không đồng bộ NH)
+  originDate: { type: String, default: '' },    // Ngày phát sinh khoản nợ
+  originAccountSynced: { type: Boolean, default: false },
+  originTransactionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Transaction', default: null },
   partialPayments: { type: [partialDebtPaymentSchema], default: [] },
   note: { type: String, default: '' }
 }, { timestamps: true });
