@@ -5634,28 +5634,47 @@
       </div>
 
       <form @submit.prevent="saveServiceOrder()" class="space-y-4 text-xs" novalidate>
-        <!-- 1. Khách hàng đặt đơn (Chọn khách đã tạo hoặc nhập khách mới tự động lưu) -->
-        <div class="p-3.5 rounded-xl bg-blue-50/50 border border-blue-200/80 space-y-2.5">
+        <!-- 1. Khách hàng đặt đơn (1 ô gọn duy nhất: Chọn khách đã tạo HOẶC chuyển sang nhập khách mới) -->
+        <div class="p-3.5 rounded-xl bg-blue-50/50 border border-blue-200/80 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-1.5">
             <label class="font-bold text-slate-800">Khách hàng đặt đơn: <span class="text-rose-500">*</span></label>
-            <template x-if="matchedOrderCustomer">
-              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                ✓ Khách đã có • Đang nợ: <span class="font-mono" x-text="formatVND(matchedOrderCustomer.unpaidAmount)"></span>
-              </span>
-            </template>
-            <template x-if="!matchedOrderCustomer && (serviceOrderForm.customerName || '').trim()">
-              <span class="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold">
-                ✨ Khách mới — Tự động lưu &amp; ghi công nợ
-              </span>
-            </template>
+            <div class="flex items-center gap-1.5">
+              <template x-if="!orderCustomerIsNew && matchedOrderCustomer">
+                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                  ✓ Đang nợ: <span class="font-mono" x-text="formatVND(matchedOrderCustomer.unpaidAmount)"></span>
+                </span>
+              </template>
+              <template x-if="orderCustomerIsNew && !matchedOrderCustomer && (serviceOrderForm.customerName || '').trim()">
+                <span class="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold">
+                  ✨ Khách mới — Tự lưu &amp; ghi công nợ
+                </span>
+              </template>
+              <template x-if="orderCustomerIsNew && matchedOrderCustomer">
+                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                  ✓ Trùng khách đã có
+                </span>
+              </template>
+              <button type="button"
+                      x-show="!orderCustomerIsNew && customerDirectory.length > 0"
+                      @click="switchToNewOrderCustomer()"
+                      class="px-2 py-0.5 rounded-lg bg-white border border-blue-300 hover:bg-blue-100 text-blue-700 text-[10px] font-bold transition cursor-pointer">
+                + Khách mới
+              </button>
+              <button type="button"
+                      x-show="orderCustomerIsNew && customerDirectory.length > 0"
+                      @click="orderCustomerIsNew = false; if (!matchedOrderCustomer) serviceOrderForm.customerName = ''"
+                      class="px-2 py-0.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-[10px] font-bold transition cursor-pointer">
+                ← Chọn khách đã có
+              </button>
+            </div>
           </div>
 
-          <!-- Dropdown chọn nhanh khách hàng đã tạo -->
-          <div x-show="customerDirectory.length > 0">
+          <!-- Chế độ 1: Chọn khách hàng đã tạo -->
+          <div x-show="!orderCustomerIsNew && customerDirectory.length > 0">
             <select :value="matchedOrderCustomer ? matchedOrderCustomer.customerName : ''"
-                    @change="if ($event.target.value === '__NEW__') { serviceOrderForm.customerName = ''; $nextTick(() => $refs.orderCustomerInput && $refs.orderCustomerInput.focus()); } else if ($event.target.value) { selectExistingCustomerForOrder($event.target.value); }"
+                    @change="if ($event.target.value === '__NEW__') { switchToNewOrderCustomer(); } else { serviceOrderForm.customerName = $event.target.value; }"
                     class="w-full px-3 py-2 border border-blue-200 bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 text-xs font-semibold text-slate-800">
-              <option value="">-- Chọn khách hàng đã tạo (hoặc nhập tên mới bên dưới) --</option>
+              <option value="">-- Chọn khách hàng đã tạo --</option>
               <option value="__NEW__">+ Nhập tên khách hàng mới...</option>
               <template x-for="cust in customerDirectory" :key="cust.customerKey">
                 <option :value="cust.customerName"
@@ -5664,14 +5683,14 @@
             </select>
           </div>
 
-          <!-- Ô nhập tên khách hàng đặt đơn (hỗ trợ gõ mới hoặc gõ tìm nhanh) -->
-          <div>
+          <!-- Chế độ 2: Nhập tên khách hàng mới -->
+          <div x-show="orderCustomerIsNew || customerDirectory.length === 0">
             <input type="text" x-ref="orderCustomerInput" x-model="serviceOrderForm.customerName"
-                   placeholder="Nhập tên khách hàng đặt đơn (VD: Kim Ngân, Anh Tâm, Chị Vy...)" required
-                   class="w-full px-3 py-2 border border-slate-200 bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 text-xs font-semibold">
-            <!-- Gợi ý khách đã có khớp tên đang gõ -->
+                   placeholder="Nhập tên khách hàng mới (VD: Kim Ngân, Anh Tâm...)" required
+                   class="w-full px-3 py-2 border border-blue-300 bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 text-xs font-semibold">
+            <!-- Chỉ hiện gợi ý khi đang gõ tên mới mà có khách cũ gần giống để tránh tạo trùng -->
             <div x-show="orderCustomerSuggestions.length > 0" class="flex flex-wrap items-center gap-1.5 mt-1.5">
-              <span class="text-[10px] text-slate-500">Khách đã tạo:</span>
+              <span class="text-[10px] text-slate-500">Có phải khách này:</span>
               <template x-for="s in orderCustomerSuggestions" :key="s.customerKey">
                 <button type="button" @click="selectExistingCustomerForOrder(s.customerName)"
                         class="px-2 py-0.5 rounded-md bg-white border border-blue-200 hover:bg-blue-100 text-blue-800 text-[10px] font-semibold transition cursor-pointer">

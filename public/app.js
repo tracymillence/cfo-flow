@@ -312,6 +312,7 @@ function cashFlowApp() {
     serviceOrderFilter: 'all', // 'all' | 'unpaid_customer' | 'unpaid_supplier' | 'completed'
     serviceOrderCustomerFilter: '', // customerKey để lọc nhanh Sổ Đơn Hàng theo 1 khách
     serviceOrderSearch: '',
+    orderCustomerIsNew: false, // false: chọn khách đã tạo (dropdown), true: nhập tên khách hàng mới
     selectedOrderIds: [],
     customerDebtModal: {
       customerKey: '',
@@ -2133,18 +2134,28 @@ function cashFlowApp() {
     },
 
     get orderCustomerSuggestions() {
+      if (!this.orderCustomerIsNew) return [];
       const raw = (this.serviceOrderForm.customerName || '').trim();
       const key = this.normalizeKey(raw);
+      if (!key) return [];
       const list = this.customerDirectory || [];
-      if (!key) return list.slice(0, 6);
       return list
         .filter(c => c.customerKey.includes(key) && c.customerKey !== key)
-        .slice(0, 6);
+        .slice(0, 5);
     },
 
     selectExistingCustomerForOrder(name) {
       if (!name) return;
       this.serviceOrderForm.customerName = name;
+      this.orderCustomerIsNew = false;
+    },
+
+    switchToNewOrderCustomer() {
+      this.orderCustomerIsNew = true;
+      this.serviceOrderForm.customerName = '';
+      this.$nextTick(() => {
+        if (this.$refs.orderCustomerInput) this.$refs.orderCustomerInput.focus();
+      });
     },
 
     appendOrderServiceHint(hint) {
@@ -2292,6 +2303,7 @@ function cashFlowApp() {
 
     openServiceOrderModal(order = null, prefillCustomerName = '') {
       const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || '';
+      const hasCustomers = (this.customerDirectory || []).length > 0;
       if (order) {
         this.serviceOrderForm = {
           _id: order._id,
@@ -2309,6 +2321,7 @@ function cashFlowApp() {
           date: order.date || new Date().toISOString().slice(0, 10),
           note: order.note || ''
         };
+        this.orderCustomerIsNew = !hasCustomers;
       } else {
         this.serviceOrderForm = {
           _id: null,
@@ -2326,6 +2339,7 @@ function cashFlowApp() {
           date: new Date().toISOString().slice(0, 10),
           note: ''
         };
+        this.orderCustomerIsNew = !hasCustomers;
       }
       this.modals.service = true;
     },
