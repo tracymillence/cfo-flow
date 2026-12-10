@@ -2758,6 +2758,12 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" @click="serviceOrderFilter = (serviceOrderFilter === 'archived' ? 'active' : 'archived'); selectedOrderIds = []"
+                      class="px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                      :class="serviceOrderFilter === 'archived' ? 'bg-emerald-600 border-emerald-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'">
+                <i class="fa-solid fa-box-archive text-[11px]"></i>
+                <span>Kho lưu trữ (<span x-text="serviceOrdersSummary.countArchived"></span>)</span>
+              </button>
               <button type="button" @click="openCustomerDebtModal(serviceOrderCustomerFilter)"
                       class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer">
                 <i class="fa-solid fa-table-list text-[11px]"></i>
@@ -2850,32 +2856,68 @@
           <!-- Bộ lọc & Tìm kiếm -->
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
             <div class="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl text-xs font-semibold">
-              <button type="button" @click="serviceOrderFilter = 'all'"
+              <button type="button" @click="serviceOrderFilter = 'active'; selectedOrderIds = []"
                       class="px-3 py-1.5 rounded-lg transition cursor-pointer"
-                      :class="serviceOrderFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'">
-                Tất cả (<span x-text="dashboard?.allOrders?.length || 0"></span>)
+                      :class="serviceOrderFilter === 'active' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'">
+                Đang theo dõi (<span x-text="serviceOrdersSummary.countActive"></span>)
               </button>
-              <button type="button" @click="serviceOrderFilter = 'unpaid_customer'"
+              <button type="button" @click="serviceOrderFilter = 'unpaid_customer'; selectedOrderIds = []"
                       class="px-3 py-1.5 rounded-lg transition cursor-pointer"
                       :class="serviceOrderFilter === 'unpaid_customer' ? 'bg-amber-500 text-white shadow-xs' : 'text-amber-700 hover:text-amber-900'">
                 Khách chưa trả (<span x-text="serviceOrdersSummary.countCustomerUnpaid"></span>)
               </button>
-              <button type="button" @click="serviceOrderFilter = 'unpaid_supplier'"
+              <button type="button" @click="serviceOrderFilter = 'unpaid_supplier'; selectedOrderIds = []"
                       class="px-3 py-1.5 rounded-lg transition cursor-pointer"
                       :class="serviceOrderFilter === 'unpaid_supplier' ? 'bg-rose-500 text-white shadow-xs' : 'text-rose-700 hover:text-rose-900'">
                 Nợ vốn NCC (<span x-text="serviceOrdersSummary.countSupplierUnpaid"></span>)
               </button>
-              <button type="button" @click="serviceOrderFilter = 'completed'"
+              <button type="button" @click="serviceOrderFilter = 'archived'; selectedOrderIds = []"
+                      class="px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1"
+                      :class="serviceOrderFilter === 'archived' ? 'bg-emerald-600 text-white shadow-xs' : 'text-emerald-700 hover:text-emerald-900'">
+                <i class="fa-solid fa-box-archive text-[10px]"></i>
+                <span>Kho lưu trữ (<span x-text="serviceOrdersSummary.countArchived"></span>)</span>
+              </button>
+              <button type="button" @click="serviceOrderFilter = 'all'; selectedOrderIds = []"
                       class="px-3 py-1.5 rounded-lg transition cursor-pointer"
-                      :class="serviceOrderFilter === 'completed' ? 'bg-emerald-600 text-white shadow-xs' : 'text-emerald-700 hover:text-emerald-900'">
-                Đã tất toán
+                      :class="serviceOrderFilter === 'all' ? 'bg-slate-800 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'">
+                Tất cả (<span x-text="dashboard?.allOrders?.length || 0"></span>)
               </button>
             </div>
 
             <div class="relative w-full sm:w-64">
               <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-xs text-slate-400"></i>
-              <input type="text" x-model="serviceOrderSearch" placeholder="Tìm tên khách, con dấu, NCC..."
+              <input type="text" x-model="serviceOrderSearch" placeholder="Tìm tên khách, tên đơn, NCC..."
                      class="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-900">
+            </div>
+          </div>
+
+          <!-- Banner thông tin Kho Lưu Trữ (chỉ hiện khi đang xem Kho lưu trữ) -->
+          <div x-show="serviceOrderFilter === 'archived'"
+               class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div class="flex items-start gap-2.5">
+              <span class="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xs shrink-0 mt-0.5">
+                <i class="fa-solid fa-box-archive"></i>
+              </span>
+              <div>
+                <div class="text-xs font-bold text-emerald-950">Kho Lưu Trữ Đơn Hàng Đã Hoàn Tất 2 Chiều</div>
+                <p class="text-[11px] text-emerald-800/80 mt-0.5">
+                  Tự động lưu trữ các đơn đã thu đủ tiền khách &amp; đã trả đủ vốn NCC. Nếu bấm hoàn tác thanh toán, đơn sẽ tự quay lại mục <strong>Đang theo dõi</strong>.
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 shrink-0">
+              <div class="flex items-center gap-3 text-[11px] bg-white px-3 py-1.5 rounded-xl border border-emerald-200/80">
+                <span>Thu: <strong class="font-mono text-slate-900" x-text="formatVND(serviceOrdersSummary.archivedRevenue)"></strong></span>
+                <span class="text-slate-300">|</span>
+                <span>Lời chốt: <strong class="font-mono text-emerald-700" x-text="formatVND(serviceOrdersSummary.archivedProfit)"></strong></span>
+              </div>
+              <select x-model="serviceOrderArchiveMonth"
+                      class="px-2.5 py-1.5 rounded-xl border border-emerald-200 bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600">
+                <option value="">Tất cả các tháng</option>
+                <template x-for="m in serviceOrderArchiveMonths" :key="m">
+                  <option :value="m" x-text="'Tháng ' + m.slice(5, 7) + '/' + m.slice(0, 4)"></option>
+                </template>
+              </select>
             </div>
           </div>
 
@@ -2949,6 +2991,11 @@
                       <span x-show="o.serviceName || o.serviceType"
                             class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-blue-50 text-blue-800 border border-blue-100"
                             x-text="o.serviceName || o.serviceType"></span>
+                      <span x-show="isOrderArchived(o)"
+                            class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80 inline-flex items-center gap-1">
+                        <i class="fa-solid fa-box-archive text-[9px]"></i>
+                        <span>Kho lưu trữ</span>
+                      </span>
                       <span class="text-[11px] text-slate-400" x-text="formatDate(o.date)"></span>
                     </div>
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 mt-1">
@@ -3023,9 +3070,24 @@
             </template>
 
             <!-- Trống -->
-            <div x-show="filteredServiceOrders.length === 0" class="py-8 text-center text-slate-400 space-y-2">
-              <i class="fa-solid fa-inbox text-3xl opacity-40"></i>
-              <p class="text-xs">Chưa có đơn hàng nào trong mục này. Bấm <strong>"+ Ghi Đơn Hàng Mới"</strong> để thêm!</p>
+            <div x-show="filteredServiceOrders.length === 0" class="py-8 text-center text-slate-400 space-y-2.5">
+              <i class="fa-solid text-3xl opacity-40"
+                 :class="serviceOrderFilter === 'active' && serviceOrdersSummary.countArchived > 0 ? 'fa-box-archive text-emerald-500' : 'fa-inbox'"></i>
+              <template x-if="serviceOrderFilter === 'active' && serviceOrdersSummary.countArchived > 0 && !serviceOrderSearch">
+                <div class="space-y-2">
+                  <p class="text-xs text-slate-600 font-semibold">
+                    🎉 Không còn đơn nào chưa xong! Có <strong class="text-emerald-700" x-text="serviceOrdersSummary.countArchived"></strong> đơn đã hoàn tất 2 chiều trong Kho lưu trữ.
+                  </p>
+                  <button type="button" @click="serviceOrderFilter = 'archived'; selectedOrderIds = []"
+                          class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition inline-flex items-center gap-1.5 cursor-pointer">
+                    <i class="fa-solid fa-box-archive text-[10px]"></i>
+                    <span>Mở Kho lưu trữ</span>
+                  </button>
+                </div>
+              </template>
+              <template x-if="!(serviceOrderFilter === 'active' && serviceOrdersSummary.countArchived > 0 && !serviceOrderSearch)">
+                <p class="text-xs">Chưa có đơn hàng nào trong mục này. Bấm <strong>"+ Ghi Đơn Hàng Mới"</strong> để thêm!</p>
+              </template>
             </div>
           </div>
 

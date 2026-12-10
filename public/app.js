@@ -309,8 +309,9 @@ function cashFlowApp() {
       date: new Date().toISOString().slice(0, 10),
       note: ''
     },
-    serviceOrderFilter: 'all', // 'all' | 'unpaid_customer' | 'unpaid_supplier' | 'completed'
+    serviceOrderFilter: 'active', // 'active' | 'unpaid_customer' | 'unpaid_supplier' | 'archived' | 'all'
     serviceOrderCustomerFilter: '', // customerKey để lọc nhanh Sổ Đơn Hàng theo 1 khách
+    serviceOrderArchiveMonth: '', // 'YYYY-MM' lọc tháng trong Kho lưu trữ
     serviceOrderSearch: '',
     orderCustomerIsNew: false, // false: chọn khách đã tạo (dropdown), true: nhập tên khách hàng mới
     selectedOrderIds: [],
@@ -2386,12 +2387,14 @@ function cashFlowApp() {
         });
         const data = await res.json();
         if (data.success) {
+          const isArchivedNow = Boolean(payload.customerPaid) && (Boolean(payload.supplierPaid) || (Number(payload.costPrice) || 0) <= 0);
+          const archiveSuffix = isArchivedNow ? ' (đã xong 2 chiều → tự động vào 📦 Kho lưu trữ)' : '';
           this.notify(
             this.serviceOrderForm._id
-              ? '✓ Đã cập nhật đơn hàng & đồng bộ sổ!'
+              ? `✓ Đã cập nhật đơn hàng${archiveSuffix}!`
               : (isNewCustomer
-                ? `✓ Đã lưu khách hàng mới "${payload.customerName}" & ghi nhận đơn hàng!`
-                : `✓ Đã ghi nhận đơn hàng cho "${payload.customerName}"!`)
+                ? `✓ Đã lưu khách hàng mới "${payload.customerName}" & ghi nhận đơn hàng${archiveSuffix}!`
+                : `✓ Đã ghi nhận đơn hàng cho "${payload.customerName}"${archiveSuffix}!`)
           );
           this.modals.service = false;
           await this.fetchDashboard();
@@ -2578,8 +2581,10 @@ function cashFlowApp() {
         if (data.success) {
           // Cập nhật tức thì (Optimistic UI) để tránh nhảy trạng thái
           const idSet = new Set(this.orderSettlementForm.orderIds.map(String));
+          let newlyArchivedCount = 0;
           (this.dashboard?.allOrders || []).forEach(o => {
             if (idSet.has(String(o._id))) {
+              const wasArchived = this.isOrderArchived(o);
               if (act === 'customer_paid' || act === 'both_paid') {
                 o.customerPaid = true;
                 o.receivedAccount = chosenCustAcc || o.receivedAccount;
@@ -2594,10 +2599,18 @@ function cashFlowApp() {
               } else if (act === 'supplier_unpaid') {
                 o.supplierPaid = false;
               }
+              if (!wasArchived && this.isOrderArchived(o)) {
+                newlyArchivedCount++;
+              }
             }
           });
 
-          this.notify(data.message || '✓ Đã cập nhật trạng thái đơn hàng & đồng bộ sổ!');
+          const baseMsg = data.message || '✓ Đã cập nhật trạng thái đơn hàng & đồng bộ sổ!';
+          this.notify(
+            newlyArchivedCount > 0
+              ? `${baseMsg} • 📦 Đã chuyển ${newlyArchivedCount} đơn xong 2 chiều vào Kho lưu trữ!`
+              : baseMsg
+          );
           this.modals.orderSettlement = false;
           this.selectedOrderIds = [];
           this.customerDebtModal.selectedOrderIds = [];
@@ -4548,14 +4561,24 @@ function cashFlowApp() {
       };
     },
 
+    isOrderArchived(o) {
+      if (!o) return false;
+      return Boolean(o.customerPaid) && (Boolean(o.supplierPaid) || (Number(o.costPrice) || 0) <= 0);
+    },
+
     get serviceOrdersSummary() {
       const orders = this.dashboard?.allOrders || [];
       const unpaidCustomers = orders.filter(o => !o.customerPaid);
       const unpaidSuppliers = orders.filter(o => !o.supplierPaid && (Number(o.costPrice) || 0) > 0);
+      const archivedOrders = orders.filter(o => this.isOrderArchived(o));
+      const activeOrders = orders.filter(o => !this.isOrderArchived(o));
       
       const totalCustomerUnpaid = unpaidCustomers.reduce((sum, o) => sum + (Number(o.salePrice) || 0), 0);
       const totalSupplierUnpaid = unpaidSuppliers.reduce((sum, o) => sum + (Number(o.costPrice) || 0), 0);
       const totalProfit = orders.reduce((sum, o) => sum + ((Number(o.salePrice) || 0) - (Number(o.costPrice) || 0)), 0);
+      const archivedRevenue = archivedOrders.reduce((sum, o) => sum + (Number(o.salePrice) || 0), 0);
+      const archivedCost = archivedOrders.reduce((sum, o) => sum + (Number(o.costPrice) || 0), 0);
+      const archivedProfit = archivedRevenue - archivedCost;
 
       return {
         totalCustomerUnpaid,
@@ -4563,8 +4586,23 @@ function cashFlowApp() {
         totalSupplierUnpaid,
         countSupplierUnpaid: unpaidSuppliers.length,
         totalProfit,
-        totalOrders: orders.length
+        totalOrders: orders.length,
+        countActive: activeOrders.length,
+        countArchived: archivedOrders.length,
+        archivedRevenue,
+        archivedCost,
+        archivedProfit
       };
+    },
+
+    get serviceOrderArchiveMonths() {
+      const months = new Set();
+      (this.dashboard?.allOrders || []).forEach(o => {
+        if (this.isOrderArchived(o) && o.date && String(o.date).length >= 7) {
+          months.add(String(o.date).slice(0, 7));
+        }
+      });
+      return Array.from(months).sort((a, b) => b.localeCompare(a));
     },
 
     get filteredServiceOrders() {
@@ -4574,12 +4612,17 @@ function cashFlowApp() {
         list = list.filter(o => this.normalizeKey(o.customerKey || o.customerName) === this.serviceOrderCustomerFilter);
       }
       
-      if (this.serviceOrderFilter === 'unpaid_customer') {
+      if (this.serviceOrderFilter === 'active') {
+        list = list.filter(o => !this.isOrderArchived(o));
+      } else if (this.serviceOrderFilter === 'unpaid_customer') {
         list = list.filter(o => !o.customerPaid);
       } else if (this.serviceOrderFilter === 'unpaid_supplier') {
         list = list.filter(o => !o.supplierPaid && (Number(o.costPrice) || 0) > 0);
-      } else if (this.serviceOrderFilter === 'completed') {
-        list = list.filter(o => o.customerPaid && (o.supplierPaid || (Number(o.costPrice) || 0) === 0));
+      } else if (this.serviceOrderFilter === 'archived' || this.serviceOrderFilter === 'completed') {
+        list = list.filter(o => this.isOrderArchived(o));
+        if (this.serviceOrderArchiveMonth) {
+          list = list.filter(o => String(o.date || '').startsWith(this.serviceOrderArchiveMonth));
+        }
       }
 
       if (this.serviceOrderSearch && this.serviceOrderSearch.trim()) {
