@@ -2757,11 +2757,18 @@
               </div>
             </div>
 
-            <button type="button" @click="openServiceOrderModal()"
-                    class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs shrink-0">
-              <i class="fa-solid fa-plus text-[10px]"></i>
-              <span>+ Ghi Đơn Hàng Mới</span>
-            </button>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" @click="openCustomerDebtModal(serviceOrderCustomerFilter)"
+                      class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer">
+                <i class="fa-solid fa-table-list text-[11px]"></i>
+                <span>Bảng Công Nợ Khách</span>
+              </button>
+              <button type="button" @click="openServiceOrderModal()"
+                      class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer">
+                <i class="fa-solid fa-plus text-[10px]"></i>
+                <span>+ Ghi Đơn Hàng Mới</span>
+              </button>
+            </div>
           </div>
 
           <!-- 3 Thống kê trực quan: Khách nợ tôi, Nợ vốn NCC, Lợi nhuận dự kiến -->
@@ -2794,6 +2801,49 @@
               </div>
               <div class="text-2xl font-extrabold font-mono text-emerald-700" x-text="formatVND(serviceOrdersSummary.totalProfit)"></div>
               <p class="text-[10px] text-emerald-700/80">Chênh lệch giữa Giá bán khách và Giá vốn NCC</p>
+            </div>
+          </div>
+
+          <!-- Thanh chọn Khách Hàng nhanh & Tổng hợp Công Nợ theo Khách -->
+          <div x-show="customerDirectory.length > 0"
+               class="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-2.5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-xs font-bold text-slate-800">
+                <i class="fa-solid fa-users text-blue-600"></i>
+                <span>Tổng hợp công nợ theo khách hàng (<span x-text="customerDirectory.length"></span> khách):</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <select x-model="serviceOrderCustomerFilter"
+                        class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600">
+                  <option value="">-- Tất cả khách hàng --</option>
+                  <template x-for="c in customerDirectory" :key="c.customerKey">
+                    <option :value="c.customerKey"
+                            x-text="c.customerName + (c.unpaidAmount > 0 ? ' — Nợ: ' + formatVND(c.unpaidAmount) + ' (' + c.unpaidOrdersCount + ' đơn)' : ' (' + c.totalOrders + ' đơn)')"></option>
+                  </template>
+                </select>
+                <button type="button" @click="openCustomerDebtModal(serviceOrderCustomerFilter)"
+                        class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer">
+                  <i class="fa-solid fa-file-invoice text-[10px]"></i>
+                  <span x-text="serviceOrderCustomerFilter ? 'Xem Bảng Công Nợ Khách Này' : 'Mở Bảng Công Nợ'"></span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Thẻ khách hàng đang có công nợ / gần nhất (bấm vào mở ngay Bảng Công Nợ) -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <template x-for="c in customerDirectory.slice(0, 12)" :key="'pill-' + c.customerKey">
+                <button type="button" @click="openCustomerDebtModal(c.customerKey)"
+                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition flex items-center gap-1.5 cursor-pointer"
+                        :class="c.unpaidAmount > 0
+                          ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'">
+                  <span x-text="c.customerName"></span>
+                  <span x-show="c.unpaidAmount > 0"
+                        class="px-1.5 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] font-bold"
+                        x-text="formatVND(c.unpaidAmount)"></span>
+                  <span x-show="c.unpaidAmount === 0" class="text-[10px] text-emerald-600 font-bold">✓ Xong</span>
+                </button>
+              </template>
             </div>
           </div>
 
@@ -2891,8 +2941,14 @@
                          class="mt-1 rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer shrink-0">
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-2">
-                      <strong class="text-sm font-bold text-slate-900" x-text="o.customerName"></strong>
-                      <span class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-700" x-text="o.serviceName || o.serviceType"></span>
+                      <button type="button"
+                              @click="openCustomerDebtModal(normalizeKey(o.customerKey || o.customerName))"
+                              title="Bấm xem Bảng Công Nợ của khách hàng này"
+                              class="text-sm font-bold text-slate-900 hover:text-blue-600 hover:underline text-left cursor-pointer"
+                              x-text="o.customerName"></button>
+                      <span x-show="o.serviceName || o.serviceType"
+                            class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-blue-50 text-blue-800 border border-blue-100"
+                            x-text="o.serviceName || o.serviceType"></span>
                       <span class="text-[11px] text-slate-400" x-text="formatDate(o.date)"></span>
                     </div>
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 mt-1">
@@ -5578,24 +5634,66 @@
       </div>
 
       <form @submit.prevent="saveServiceOrder()" class="space-y-4 text-xs" novalidate>
-        <!-- Tên khách hàng -->
-        <div>
-          <label class="block font-semibold text-slate-700 mb-1">Tên khách hàng: <span class="text-rose-500">*</span></label>
-          <input type="text" x-model="serviceOrderForm.customerName" placeholder="VD: Anh Tâm, Chị Vy, Bác Sĩ Cường..." required
-                 class="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 text-xs font-medium">
+        <!-- 1. Khách hàng đặt đơn (Chọn khách đã tạo hoặc nhập khách mới tự động lưu) -->
+        <div class="p-3.5 rounded-xl bg-blue-50/50 border border-blue-200/80 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <label class="font-bold text-slate-800">Khách hàng đặt đơn: <span class="text-rose-500">*</span></label>
+            <template x-if="matchedOrderCustomer">
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                ✓ Khách đã có • Đang nợ: <span class="font-mono" x-text="formatVND(matchedOrderCustomer.unpaidAmount)"></span>
+              </span>
+            </template>
+            <template x-if="!matchedOrderCustomer && (serviceOrderForm.customerName || '').trim()">
+              <span class="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold">
+                ✨ Khách mới — Tự động lưu &amp; ghi công nợ
+              </span>
+            </template>
+          </div>
+
+          <!-- Dropdown chọn nhanh khách hàng đã tạo -->
+          <div x-show="customerDirectory.length > 0">
+            <select :value="matchedOrderCustomer ? matchedOrderCustomer.customerName : ''"
+                    @change="if ($event.target.value === '__NEW__') { serviceOrderForm.customerName = ''; $nextTick(() => $refs.orderCustomerInput && $refs.orderCustomerInput.focus()); } else if ($event.target.value) { selectExistingCustomerForOrder($event.target.value); }"
+                    class="w-full px-3 py-2 border border-blue-200 bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 text-xs font-semibold text-slate-800">
+              <option value="">-- Chọn khách hàng đã tạo (hoặc nhập tên mới bên dưới) --</option>
+              <option value="__NEW__">+ Nhập tên khách hàng mới...</option>
+              <template x-for="cust in customerDirectory" :key="cust.customerKey">
+                <option :value="cust.customerName"
+                        x-text="cust.customerName + (cust.unpaidAmount > 0 ? ' — Đang nợ: ' + formatVND(cust.unpaidAmount) + ' (' + cust.unpaidOrdersCount + ' đơn)' : ' (' + cust.totalOrders + ' đơn)')"></option>
+              </template>
+            </select>
+          </div>
+
+          <!-- Ô nhập tên khách hàng đặt đơn (hỗ trợ gõ mới hoặc gõ tìm nhanh) -->
+          <div>
+            <input type="text" x-ref="orderCustomerInput" x-model="serviceOrderForm.customerName"
+                   placeholder="Nhập tên khách hàng đặt đơn (VD: Kim Ngân, Anh Tâm, Chị Vy...)" required
+                   class="w-full px-3 py-2 border border-slate-200 bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 text-xs font-semibold">
+            <!-- Gợi ý khách đã có khớp tên đang gõ -->
+            <div x-show="orderCustomerSuggestions.length > 0" class="flex flex-wrap items-center gap-1.5 mt-1.5">
+              <span class="text-[10px] text-slate-500">Khách đã tạo:</span>
+              <template x-for="s in orderCustomerSuggestions" :key="s.customerKey">
+                <button type="button" @click="selectExistingCustomerForOrder(s.customerName)"
+                        class="px-2 py-0.5 rounded-md bg-white border border-blue-200 hover:bg-blue-100 text-blue-800 text-[10px] font-semibold transition cursor-pointer">
+                  <span x-text="s.customerName"></span>
+                  <span x-show="s.unpaidAmount > 0" class="text-amber-700 font-mono" x-text="' (' + formatVND(s.unpaidAmount) + ')'"></span>
+                </button>
+              </template>
+            </div>
+          </div>
         </div>
 
-        <!-- Tên mặt hàng / dịch vụ -->
+        <!-- 2. Tên đơn hàng khách đặt -->
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">Hàng hóa / Dịch vụ:</label>
-          <input type="text" x-model="serviceOrderForm.serviceName" placeholder="VD: 1 con dấu, Bán dấu, Reset pass thuế..."
-                 class="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 text-xs">
-          <!-- Gợi ý nhanh -->
+          <label class="block font-semibold text-slate-700 mb-1">Tên đơn hàng khách đặt:</label>
+          <input type="text" x-model="serviceOrderForm.serviceName" placeholder="VD: DNTN Phạm Thị Lượm, Cty Nam An, 1 con dấu..."
+                 class="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 text-xs font-medium">
+          <!-- Gợi ý nhanh dịch vụ (bấm để điền hoặc ghép thêm) -->
           <div class="flex flex-wrap gap-1.5 mt-1.5">
             <template x-for="item in ['1 con dấu', 'Khắc dấu chức danh', 'Reset pass thuế', 'Chữ ký số / Hóa đơn']">
-              <button type="button" @click="serviceOrderForm.serviceName = item"
+              <button type="button" @click="appendOrderServiceHint(item)"
                       class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] transition cursor-pointer"
-                      x-text="item"></button>
+                      x-text="'+ ' + item"></button>
             </template>
           </div>
         </div>
@@ -5734,6 +5832,209 @@
           </button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: BẢNG TỔNG HỢP CÔNG NỢ KHÁCH HÀNG -->
+  <div x-show="modals.customerDebt" x-cloak
+       class="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+       x-transition:enter="transition ease-out duration-200"
+       x-transition:enter-start="opacity-0"
+       x-transition:enter-end="opacity-100"
+       x-transition:leave="transition ease-in duration-150"
+       x-transition:leave-start="opacity-100"
+       x-transition:leave-end="opacity-0">
+    <div @click.away="if (!modals.orderSettlement && !modals.service) modals.customerDebt = false"
+         class="bg-white rounded-2xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl border border-slate-100 max-h-[92vh] flex flex-col">
+
+      <!-- Header -->
+      <div class="flex items-center justify-between pb-3.5 border-b border-slate-100 mb-4 gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center text-base shadow-xs shrink-0">
+            <i class="fa-solid fa-table-list"></i>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-base font-bold text-slate-900 truncate">Bảng Tổng Hợp Công Nợ Khách Hàng</h3>
+            <p class="text-xs text-slate-500 mt-0.5">Chọn khách hàng để xuất bảng công nợ chi tiết, copy gửi khách hoặc chốt thu tiền</p>
+          </div>
+        </div>
+        <button type="button" @click="modals.customerDebt = false" class="text-slate-400 hover:text-slate-600 text-lg p-1 cursor-pointer shrink-0">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <!-- Thanh chọn khách hàng + bộ lọc trạng thái -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-4">
+        <div class="flex-1 min-w-0">
+          <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Chọn khách hàng:</label>
+          <select x-model="customerDebtModal.customerKey"
+                  @change="customerDebtModal.selectedOrderIds = []"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500">
+            <option value="" disabled>-- Chọn khách hàng --</option>
+            <template x-for="c in customerDirectory" :key="'stmt-' + c.customerKey">
+              <option :value="c.customerKey"
+                      x-text="c.customerName + (c.unpaidAmount > 0 ? ' — Đang nợ: ' + formatVND(c.unpaidAmount) + ' (' + c.unpaidOrdersCount + ' đơn)' : ' — Đã hết nợ (' + c.totalOrders + ' đơn)')"></option>
+            </template>
+          </select>
+        </div>
+
+        <div class="shrink-0">
+          <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Hiển thị đơn:</label>
+          <div class="flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs font-semibold">
+            <button type="button" @click="customerDebtModal.filter = 'unpaid'; customerDebtModal.selectedOrderIds = []"
+                    class="px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+                    :class="customerDebtModal.filter === 'unpaid' ? 'bg-amber-500 text-white shadow-xs' : 'text-amber-700 hover:text-amber-900'">
+              Còn nợ (<span x-text="selectedCustomerDebtInfo?.unpaidOrdersCount || 0"></span>)
+            </button>
+            <button type="button" @click="customerDebtModal.filter = 'all'; customerDebtModal.selectedOrderIds = []"
+                    class="px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+                    :class="customerDebtModal.filter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'">
+              Tất cả (<span x-text="selectedCustomerDebtInfo?.totalOrders || 0"></span>)
+            </button>
+            <button type="button" @click="customerDebtModal.filter = 'paid'; customerDebtModal.selectedOrderIds = []"
+                    class="px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+                    :class="customerDebtModal.filter === 'paid' ? 'bg-emerald-600 text-white shadow-xs' : 'text-emerald-700 hover:text-emerald-900'">
+              Đã thu (<span x-text="selectedCustomerDebtInfo?.paidOrdersCount || 0"></span>)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3 Thẻ tóm tắt công nợ của khách đang chọn -->
+      <div x-show="selectedCustomerDebtInfo" class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+        <div class="p-3 rounded-xl bg-amber-50/80 border border-amber-200">
+          <div class="text-[10px] font-bold text-amber-800 uppercase">Công nợ chưa thanh toán:</div>
+          <div class="text-xl font-mono font-extrabold text-amber-700 mt-0.5" x-text="formatVND(selectedCustomerDebtInfo?.unpaidAmount || 0)"></div>
+          <p class="text-[10px] text-amber-700/80 mt-0.5" x-text="(selectedCustomerDebtInfo?.unpaidOrdersCount || 0) + ' đơn chưa thu tiền'"></p>
+        </div>
+
+        <div class="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200">
+          <div class="text-[10px] font-bold text-emerald-800 uppercase">Đã thanh toán:</div>
+          <div class="text-xl font-mono font-extrabold text-emerald-700 mt-0.5" x-text="formatVND(selectedCustomerDebtInfo?.paidAmount || 0)"></div>
+          <p class="text-[10px] text-emerald-700/80 mt-0.5" x-text="(selectedCustomerDebtInfo?.paidOrdersCount || 0) + ' đơn đã thu'"></p>
+        </div>
+
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+          <div class="text-[10px] font-bold text-slate-600 uppercase">Tổng giá trị đơn hàng:</div>
+          <div class="text-xl font-mono font-extrabold text-slate-900 mt-0.5" x-text="formatVND(selectedCustomerDebtInfo?.totalSaleAmount || 0)"></div>
+          <p class="text-[10px] text-slate-500 mt-0.5">
+            <span x-text="(selectedCustomerDebtInfo?.totalOrders || 0) + ' đơn'"></span>
+            • Lời: <strong class="text-emerald-700 font-mono" x-text="formatVND(selectedCustomerDebtInfo?.totalProfit || 0)"></strong>
+          </p>
+        </div>
+      </div>
+
+      <!-- Bảng chi tiết đơn hàng của khách -->
+      <div class="flex-1 overflow-y-auto border border-slate-200 rounded-xl max-h-[45vh]">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead class="bg-slate-50 border-b border-slate-200 sticky top-0 z-10 text-[11px] text-slate-600">
+            <tr>
+              <th class="py-2.5 pl-3 pr-1.5 w-8 text-center">
+                <input type="checkbox"
+                       :checked="areAllCustomerStatementUnpaidSelected()"
+                       @change="toggleAllCustomerStatementOrders()"
+                       title="Chọn tất cả đơn chưa thanh toán"
+                       class="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5 cursor-pointer">
+              </th>
+              <th class="py-2.5 px-2 w-10 text-center">STT</th>
+              <th class="py-2.5 px-2.5 w-24">Ngày đặt</th>
+              <th class="py-2.5 px-2.5">Tên đơn hàng khách đặt</th>
+              <th class="py-2.5 px-2.5 text-right w-28">Số tiền</th>
+              <th class="py-2.5 px-2.5 text-center w-28">Trạng thái</th>
+              <th class="py-2.5 pl-1.5 pr-3 text-right w-20">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <template x-for="(o, idx) in selectedCustomerStatementOrders" :key="'row-' + o._id">
+              <tr class="hover:bg-slate-50/80 transition"
+                  :class="!o.customerPaid ? 'bg-amber-50/20' : ''">
+                <td class="py-2.5 pl-3 pr-1.5 text-center">
+                  <input x-show="!o.customerPaid" type="checkbox"
+                         :checked="isCustomerStatementOrderSelected(o._id)"
+                         @change="toggleCustomerStatementOrder(o._id)"
+                         class="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5 cursor-pointer">
+                </td>
+                <td class="py-2.5 px-2 text-center text-slate-400 font-mono" x-text="idx + 1"></td>
+                <td class="py-2.5 px-2.5 font-mono text-slate-600 whitespace-nowrap" x-text="formatDate(o.date)"></td>
+                <td class="py-2.5 px-2.5">
+                  <div class="font-bold text-slate-900" x-text="o.serviceName || o.serviceType || 'Đơn hàng'"></div>
+                  <div class="text-[10px] text-slate-400 flex flex-wrap items-center gap-x-2" x-show="o.supplierName || o.note">
+                    <span x-show="o.supplierName" x-text="'NCC: ' + o.supplierName"></span>
+                    <span x-show="o.note" class="italic" x-text="'• ' + o.note"></span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap" x-text="formatVND(o.salePrice)"></td>
+                <td class="py-2.5 px-2.5 text-center whitespace-nowrap">
+                  <span x-show="!o.customerPaid" class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">Chưa trả</span>
+                  <div x-show="o.customerPaid" class="inline-flex flex-col items-center">
+                    <span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">✓ Đã thu</span>
+                    <span x-show="o.receivedAccount" class="text-[9px] text-slate-500 mt-0.5" x-text="o.receivedAccount"></span>
+                  </div>
+                </td>
+                <td class="py-2.5 pl-1.5 pr-3 text-right whitespace-nowrap">
+                  <div class="inline-flex items-center gap-1">
+                    <button type="button" @click="toggleCustomerPaid(o)"
+                            :title="o.customerPaid ? 'Hoàn tác về chưa thu' : 'Thu tiền đơn này'"
+                            class="px-2 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer"
+                            :class="o.customerPaid ? 'bg-slate-100 text-slate-600 hover:bg-slate-200' : 'bg-emerald-600 text-white hover:bg-emerald-700'">
+                      <span x-text="o.customerPaid ? 'Hoàn tác' : 'Thu'"></span>
+                    </button>
+                    <button type="button" @click="openServiceOrderModal(o)" title="Sửa đơn hàng"
+                            class="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer">
+                      <i class="fa-solid fa-pen text-[10px]"></i>
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </template>
+            <tr x-show="selectedCustomerStatementOrders.length === 0">
+              <td colspan="7" class="py-8 text-center text-slate-400 text-xs">
+                <span x-text="selectedCustomerDebtInfo ? 'Không có đơn hàng nào trong mục lọc này.' : 'Chưa có dữ liệu khách hàng. Hãy ghi đơn hàng đầu tiên!'"></span>
+              </td>
+            </tr>
+          </tbody>
+          <tfoot x-show="selectedCustomerStatementOrders.length > 0" class="bg-slate-50 border-t-2 border-slate-200 font-bold">
+            <tr>
+              <td colspan="4" class="py-2.5 px-3 text-right text-slate-700 uppercase text-[11px]">
+                Tổng cộng (<span x-text="selectedCustomerStatementOrders.length"></span> đơn):
+              </td>
+              <td class="py-2.5 px-2.5 text-right font-mono text-sm font-extrabold"
+                  :class="customerDebtModal.filter === 'unpaid' ? 'text-amber-700' : 'text-slate-900'"
+                  x-text="formatVND(selectedCustomerStatementTotal)"></td>
+              <td colspan="2"></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      <!-- Footer actions -->
+      <div class="pt-4 border-t border-slate-100 mt-4 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" @click="createOrderForSelectedCustomer()" :disabled="!selectedCustomerDebtInfo"
+                  class="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-40 cursor-pointer">
+            <i class="fa-solid fa-plus text-[10px]"></i>
+            <span>+ Ghi Đơn Mới Cho Khách Này</span>
+          </button>
+          <button type="button" @click="copyCustomerDebtStatement()" :disabled="!selectedCustomerDebtInfo"
+                  class="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-40 cursor-pointer">
+            <i class="fa-regular fa-copy text-[11px]"></i>
+            <span>Copy Bảng Gửi Khách</span>
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button"
+                  x-show="(selectedCustomerDebtInfo?.unpaidOrdersCount || 0) > 0"
+                  @click="settleCustomerDebtOrders(customerDebtModal.selectedOrderIds.length > 0)"
+                  class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer">
+            <i class="fa-solid fa-hand-holding-dollar text-[11px]"></i>
+            <span x-text="customerDebtModal.selectedOrderIds.length > 0 ? ('Thu tiền ' + customerDebtModal.selectedOrderIds.length + ' đơn đã chọn') : ('Thu tất cả nợ (' + formatVND(selectedCustomerDebtInfo?.unpaidAmount || 0) + ')')"></span>
+          </button>
+          <button type="button" @click="modals.customerDebt = false"
+                  class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition cursor-pointer">Đóng</button>
+        </div>
+      </div>
+
     </div>
   </div>
 

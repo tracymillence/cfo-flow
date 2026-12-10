@@ -296,7 +296,7 @@ function cashFlowApp() {
     serviceOrderForm: {
       _id: null,
       customerName: '',
-      serviceName: 'Bán dấu / Khắc dấu',
+      serviceName: '',
       salePrice: '',
       costPrice: '',
       supplierName: '',
@@ -310,8 +310,14 @@ function cashFlowApp() {
       note: ''
     },
     serviceOrderFilter: 'all', // 'all' | 'unpaid_customer' | 'unpaid_supplier' | 'completed'
+    serviceOrderCustomerFilter: '', // customerKey để lọc nhanh Sổ Đơn Hàng theo 1 khách
     serviceOrderSearch: '',
     selectedOrderIds: [],
+    customerDebtModal: {
+      customerKey: '',
+      filter: 'unpaid', // 'unpaid' | 'all' | 'paid'
+      selectedOrderIds: []
+    },
     orderSettlementForm: {
       orderIds: [],
       action: 'customer_paid', // 'customer_paid' | 'customer_unpaid' | 'supplier_paid' | 'supplier_unpaid' | 'both_paid'
@@ -446,7 +452,8 @@ function cashFlowApp() {
       upcomingComplete: false,
       orderSettlement: false,
       debtSettlement: false,
-      debtPartial: false
+      debtPartial: false,
+      customerDebt: false
     },
 
     selectedSupplierForHistory: null,
@@ -2064,21 +2071,239 @@ function cashFlowApp() {
       this.modals.supplierHistory = false;
     },
 
-    // ==================== 3B. ĐƠN DỊCH VỤ / BÁN HÀNG & CÔNG NỢ KHÁCH - NCC ====================
-    openServiceOrderModal(order = null) {
-      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list[0]?.name) || 'Vietcombank';
+    // ==================== 3B. ĐƠN DỊCH VỤ / BÁN HÀNG, DANH MỤC KHÁCH HÀNG & BẢNG CÔNG NỢ KHÁCH ====================
+    get customerDirectory() {
+      if (Array.isArray(this.dashboard?.allCustomers) && this.dashboard.allCustomers.length > 0) {
+        return this.dashboard.allCustomers;
+      }
+      // Fallback gom trực tiếp từ allOrders nếu backend chưa trả allCustomers
+      const map = new Map();
+      (this.dashboard?.allOrders || []).forEach(o => {
+        const rawName = String(o.customerName || '').trim();
+        const key = this.normalizeKey(o.customerKey || rawName);
+        if (!key) return;
+        if (!map.has(key)) {
+          map.set(key, {
+            _id: null,
+            isSaved: false,
+            customerKey: key,
+            customerName: rawName,
+            phone: '',
+            note: '',
+            totalOrders: 0,
+            unpaidOrdersCount: 0,
+            paidOrdersCount: 0,
+            totalSaleAmount: 0,
+            unpaidAmount: 0,
+            paidAmount: 0,
+            totalCostAmount: 0,
+            totalProfit: 0,
+            lastOrderDate: ''
+          });
+        }
+        const entry = map.get(key);
+        const sale = Number(o.salePrice) || 0;
+        const cost = Number(o.costPrice) || 0;
+        entry.totalOrders += 1;
+        entry.totalSaleAmount += sale;
+        entry.totalCostAmount += cost;
+        entry.totalProfit += (sale - cost);
+        if (o.customerPaid) {
+          entry.paidOrdersCount += 1;
+          entry.paidAmount += sale;
+        } else {
+          entry.unpaidOrdersCount += 1;
+          entry.unpaidAmount += sale;
+        }
+        if (o.date && (!entry.lastOrderDate || o.date > entry.lastOrderDate)) {
+          entry.lastOrderDate = o.date;
+        }
+      });
+      return Array.from(map.values()).sort((a, b) => {
+        if (b.unpaidAmount !== a.unpaidAmount) return b.unpaidAmount - a.unpaidAmount;
+        if (b.totalOrders !== a.totalOrders) return b.totalOrders - a.totalOrders;
+        return a.customerName.localeCompare(b.customerName, 'vi');
+      });
+    },
+
+    get matchedOrderCustomer() {
+      const key = this.normalizeKey(this.serviceOrderForm.customerName);
+      if (!key) return null;
+      return this.customerDirectory.find(c => c.customerKey === key) || null;
+    },
+
+    get orderCustomerSuggestions() {
+      const raw = (this.serviceOrderForm.customerName || '').trim();
+      const key = this.normalizeKey(raw);
+      const list = this.customerDirectory || [];
+      if (!key) return list.slice(0, 6);
+      return list
+        .filter(c => c.customerKey.includes(key) && c.customerKey !== key)
+        .slice(0, 6);
+    },
+
+    selectExistingCustomerForOrder(name) {
+      if (!name) return;
+      this.serviceOrderForm.customerName = name;
+    },
+
+    appendOrderServiceHint(hint) {
+      const cur = (this.serviceOrderForm.serviceName || '').trim();
+      if (!cur) {
+        this.serviceOrderForm.serviceName = hint;
+      } else if (!cur.toLowerCase().includes(hint.toLowerCase())) {
+        this.serviceOrderForm.serviceName = `${cur} - ${hint}`;
+      }
+    },
+
+    openCustomerDebtModal(customerKey = '') {
+      const list = this.customerDirectory || [];
+      let targetKey = customerKey;
+      if (!targetKey && list.length > 0) {
+        const firstUnpaid = list.find(c => (c.unpaidAmount || 0) > 0);
+        targetKey = (firstUnpaid || list[0]).customerKey;
+      }
+      this.customerDebtModal = {
+        customerKey: targetKey || '',
+        filter: 'unpaid',
+        selectedOrderIds: []
+      };
+      this.modals.customerDebt = true;
+    },
+
+    get selectedCustomerDebtInfo() {
+      const key = this.customerDebtModal?.customerKey;
+      if (!key) return null;
+      return this.customerDirectory.find(c => c.customerKey === key) || null;
+    },
+
+    get selectedCustomerAllOrders() {
+      const key = this.customerDebtModal?.customerKey;
+      if (!key) return [];
+      return (this.dashboard?.allOrders || [])
+        .filter(o => this.normalizeKey(o.customerKey || o.customerName) === key)
+        .sort((a, b) => {
+          const cmp = String(a.date || '').localeCompare(String(b.date || ''));
+          if (cmp !== 0) return cmp;
+          return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
+        });
+    },
+
+    get selectedCustomerStatementOrders() {
+      const orders = this.selectedCustomerAllOrders;
+      const mode = this.customerDebtModal?.filter || 'unpaid';
+      if (mode === 'unpaid') return orders.filter(o => !o.customerPaid);
+      if (mode === 'paid') return orders.filter(o => o.customerPaid);
+      return orders;
+    },
+
+    get selectedCustomerStatementTotal() {
+      return this.selectedCustomerStatementOrders.reduce((s, o) => s + (Number(o.salePrice) || 0), 0);
+    },
+
+    isCustomerStatementOrderSelected(id) {
+      return (this.customerDebtModal.selectedOrderIds || []).includes(String(id));
+    },
+
+    toggleCustomerStatementOrder(id) {
+      const strId = String(id);
+      const arr = this.customerDebtModal.selectedOrderIds || [];
+      const idx = arr.indexOf(strId);
+      if (idx === -1) arr.push(strId);
+      else arr.splice(idx, 1);
+    },
+
+    areAllCustomerStatementUnpaidSelected() {
+      const unpaid = this.selectedCustomerStatementOrders.filter(o => !o.customerPaid);
+      if (unpaid.length === 0) return false;
+      return unpaid.every(o => (this.customerDebtModal.selectedOrderIds || []).includes(String(o._id)));
+    },
+
+    toggleAllCustomerStatementOrders() {
+      const unpaid = this.selectedCustomerStatementOrders.filter(o => !o.customerPaid);
+      if (this.areAllCustomerStatementUnpaidSelected()) {
+        this.customerDebtModal.selectedOrderIds = [];
+      } else {
+        this.customerDebtModal.selectedOrderIds = unpaid.map(o => String(o._id));
+      }
+    },
+
+    settleCustomerDebtOrders(onlyChecked = false) {
+      const allUnpaid = this.selectedCustomerAllOrders.filter(o => !o.customerPaid);
+      const checkedSet = new Set((this.customerDebtModal.selectedOrderIds || []).map(String));
+      const targetOrders = (onlyChecked && checkedSet.size > 0)
+        ? allUnpaid.filter(o => checkedSet.has(String(o._id)))
+        : allUnpaid;
+      if (targetOrders.length === 0) {
+        alert('Khách hàng này không còn đơn nào chưa thanh toán!');
+        return;
+      }
+      this.openOrderSettlementModal(targetOrders.map(o => String(o._id)), 'customer_paid');
+    },
+
+    createOrderForSelectedCustomer() {
+      const info = this.selectedCustomerDebtInfo;
+      this.modals.customerDebt = false;
+      this.openServiceOrderModal(null, info ? info.customerName : '');
+    },
+
+    async copyCustomerDebtStatement() {
+      const info = this.selectedCustomerDebtInfo;
+      if (!info) return;
+      const orders = this.selectedCustomerStatementOrders;
+      const mode = this.customerDebtModal.filter;
+      const modeLabel = mode === 'unpaid' ? 'CÔNG NỢ CHƯA THANH TOÁN' : (mode === 'paid' ? 'ĐƠN ĐÃ THANH TOÁN' : 'TỔNG HỢP TẤT CẢ ĐƠN HÀNG');
+      const today = this.formatDate(new Date().toISOString().slice(0, 10));
+      const lines = [
+        `📋 BẢNG ${modeLabel}`,
+        `Khách hàng: ${info.customerName}`,
+        `Ngày đối chiếu: ${today}`,
+        `────────────────────────`
+      ];
+      if (orders.length === 0) {
+        lines.push('(Không có đơn hàng nào trong mục này)');
+      } else {
+        orders.forEach((o, idx) => {
+          const orderTitle = o.serviceName || o.serviceType || 'Đơn hàng';
+          const statusTag = mode === 'all' ? (o.customerPaid ? ' [Đã TT]' : ' [Chưa TT]') : '';
+          const noteTag = o.note ? ` (${o.note})` : '';
+          lines.push(`${idx + 1}. ${this.formatDate(o.date)} | ${orderTitle}${noteTag} | ${this.formatVND(o.salePrice)}${statusTag}`);
+        });
+      }
+      lines.push(`────────────────────────`);
+      const total = orders.reduce((s, o) => s + (Number(o.salePrice) || 0), 0);
+      if (mode === 'unpaid') {
+        lines.push(`💰 TỔNG CỘNG CẦN THANH TOÁN (${orders.length} đơn): ${this.formatVND(total)}`);
+      } else if (mode === 'paid') {
+        lines.push(`✅ TỔNG ĐÃ THANH TOÁN (${orders.length} đơn): ${this.formatVND(total)}`);
+      } else {
+        lines.push(`📊 Tổng giá trị (${orders.length} đơn): ${this.formatVND(total)}`);
+        lines.push(`✅ Đã thanh toán: ${this.formatVND(info.paidAmount)}`);
+        lines.push(`💰 CÒN NỢ CẦN THANH TOÁN: ${this.formatVND(info.unpaidAmount)}`);
+      }
+      const text = lines.join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        this.notify('📋 Đã copy Bảng Công Nợ của ' + info.customerName + ' (dán gửi Zalo ngay)!');
+      } catch (err) {
+        prompt('Copy bảng công nợ bên dưới:', text);
+      }
+    },
+
+    openServiceOrderModal(order = null, prefillCustomerName = '') {
+      const defaultAcc = (this.dashboard?.accounts?.list && this.dashboard.accounts.list.find(a => !a.isLockedVault)?.name) || '';
       if (order) {
         this.serviceOrderForm = {
           _id: order._id,
           customerName: order.customerName || '',
-          serviceName: order.serviceName || 'Bán dấu / Khắc dấu',
+          serviceName: order.serviceName || '',
           salePrice: order.salePrice || '',
           costPrice: order.costPrice || '',
           supplierName: order.supplierName || '',
           customerPaid: Boolean(order.customerPaid),
           supplierPaid: Boolean(order.supplierPaid),
-          receivedAccount: order.receivedAccount || defaultAcc,
-          supplierPaidAccount: order.supplierPaidAccount || order.receivedAccount || defaultAcc,
+          receivedAccount: order.receivedAccount || (order.customerPaid ? '' : defaultAcc),
+          supplierPaidAccount: order.supplierPaidAccount || (order.supplierPaid ? '' : defaultAcc),
           syncCustomerAccount: order.customerPaid ? Boolean(order.customerAccountSynced) : true,
           syncSupplierAccount: order.supplierPaid ? Boolean(order.supplierAccountSynced) : true,
           date: order.date || new Date().toISOString().slice(0, 10),
@@ -2087,8 +2312,8 @@ function cashFlowApp() {
       } else {
         this.serviceOrderForm = {
           _id: null,
-          customerName: '',
-          serviceName: 'Bán dấu / Khắc dấu',
+          customerName: prefillCustomerName || '',
+          serviceName: '',
           salePrice: '',
           costPrice: '',
           supplierName: '',
@@ -2107,7 +2332,7 @@ function cashFlowApp() {
 
     async saveServiceOrder() {
       if (!this.serviceOrderForm.customerName || !this.serviceOrderForm.customerName.trim()) {
-        alert('Vui lòng nhập tên khách hàng!');
+        alert('Vui lòng chọn hoặc nhập tên khách hàng đặt đơn!');
         return;
       }
       const saleAmt = this.parseVND(this.serviceOrderForm.salePrice);
@@ -2116,19 +2341,20 @@ function cashFlowApp() {
         return;
       }
       const costAmt = this.parseVND(this.serviceOrderForm.costPrice);
+      const isNewCustomer = !this.matchedOrderCustomer;
 
       const payload = {
         customerName: this.serviceOrderForm.customerName.trim(),
-        serviceName: (this.serviceOrderForm.serviceName || 'Bán dấu / Khắc dấu').trim(),
+        serviceName: (this.serviceOrderForm.serviceName || '').trim(),
         salePrice: saleAmt,
         costPrice: costAmt,
         supplierName: (this.serviceOrderForm.supplierName || '').trim(),
         customerPaid: Boolean(this.serviceOrderForm.customerPaid),
         supplierPaid: Boolean(this.serviceOrderForm.supplierPaid),
-        receivedAccount: this.serviceOrderForm.receivedAccount || '',
-        supplierPaidAccount: this.serviceOrderForm.supplierPaidAccount || '',
-        syncCustomerAccount: Boolean(this.serviceOrderForm.receivedAccount),
-        syncSupplierAccount: Boolean(this.serviceOrderForm.supplierPaidAccount),
+        receivedAccount: (this.serviceOrderForm.receivedAccount || '').trim(),
+        supplierPaidAccount: (this.serviceOrderForm.supplierPaidAccount || '').trim(),
+        syncCustomerAccount: Boolean((this.serviceOrderForm.receivedAccount || '').trim()),
+        syncSupplierAccount: Boolean((this.serviceOrderForm.supplierPaidAccount || '').trim()),
         date: this.serviceOrderForm.date || new Date().toISOString().slice(0, 10),
         note: (this.serviceOrderForm.note || '').trim()
       };
@@ -2146,7 +2372,13 @@ function cashFlowApp() {
         });
         const data = await res.json();
         if (data.success) {
-          this.notify(this.serviceOrderForm._id ? '✓ Đã cập nhật đơn hàng & đồng bộ sổ!' : '✓ Đã ghi nhận đơn hàng mới!');
+          this.notify(
+            this.serviceOrderForm._id
+              ? '✓ Đã cập nhật đơn hàng & đồng bộ sổ!'
+              : (isNewCustomer
+                ? `✓ Đã lưu khách hàng mới "${payload.customerName}" & ghi nhận đơn hàng!`
+                : `✓ Đã ghi nhận đơn hàng cho "${payload.customerName}"!`)
+          );
           this.modals.service = false;
           await this.fetchDashboard();
           await this.fetchProjectionHealth();
@@ -2354,6 +2586,7 @@ function cashFlowApp() {
           this.notify(data.message || '✓ Đã cập nhật trạng thái đơn hàng & đồng bộ sổ!');
           this.modals.orderSettlement = false;
           this.selectedOrderIds = [];
+          this.customerDebtModal.selectedOrderIds = [];
           await this.fetchDashboard();
           await this.fetchProjectionHealth();
         } else {
@@ -4322,6 +4555,10 @@ function cashFlowApp() {
 
     get filteredServiceOrders() {
       let list = [...(this.dashboard?.allOrders || [])];
+
+      if (this.serviceOrderCustomerFilter) {
+        list = list.filter(o => this.normalizeKey(o.customerKey || o.customerName) === this.serviceOrderCustomerFilter);
+      }
       
       if (this.serviceOrderFilter === 'unpaid_customer') {
         list = list.filter(o => !o.customerPaid);

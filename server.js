@@ -7,6 +7,7 @@ const path = require('path');
 const Config = require('./models/Config');
 const Income = require('./models/Income');
 const ServiceOrder = require('./models/ServiceOrder');
+const Customer = require('./models/Customer');
 const DiningLedger = require('./models/DiningLedger');
 const DiningMember = require('./models/DiningMember');
 const DiningSettlement = require('./models/DiningSettlement');
@@ -1578,6 +1579,7 @@ app.get('/api/dashboard', authenticateToken, async (req, res) => {
       supplierDebts,
       reminders,
       serviceOrders,
+      customers,
       diningBills,
       diningMembers,
       diningSettlements,
@@ -1590,6 +1592,7 @@ app.get('/api/dashboard', authenticateToken, async (req, res) => {
       SupplierDebt.find().sort({ remainingAmount: -1, createdAt: -1 }),
       CashflowReminder.find().sort({ date: 1, createdAt: 1 }),
       ServiceOrder.find().sort({ date: -1, createdAt: -1, _id: -1 }),
+      Customer.find().sort({ customerName: 1 }),
       DiningLedger.find().sort({ date: -1, createdAt: -1, _id: -1 }),
       DiningMember.find().sort({ name: 1 }),
       DiningSettlement.find().sort({ date: -1, createdAt: -1, _id: -1 }),
@@ -1782,6 +1785,7 @@ app.get('/api/dashboard', authenticateToken, async (req, res) => {
         openCount: openPendingDebts.length
       },
       allOrders: serviceOrders,
+      allCustomers: buildCustomerDebtDirectory(customers, serviceOrders),
       projectionHealth: await calculateProjectionHealth('all'),
       currentUser: {
         id: req.user._id,
@@ -3859,7 +3863,7 @@ async function applyOrderCustomerPaymentState(order, { customerPaid, receivedAcc
       const accHubRole = updatedAcc?.hubRole || 'hub1_income';
       const tx = await Transaction.create({
         date: txDate,
-        title: `Thu tiền khách: ${order.customerName} (${order.serviceName || 'Bán dấu / Khắc dấu'})`,
+        title: `Thu tiền khách: ${order.customerName}${order.serviceName ? ' (' + order.serviceName + ')' : ''}`,
         amount: saleAmt,
         type: 'income',
         accountName: targetAcc,
@@ -3876,7 +3880,7 @@ async function applyOrderCustomerPaymentState(order, { customerPaid, receivedAcc
     order.customerPaidAmount = saleAmt;
     order.customerRemainingAmount = 0;
     order.customerPaymentStatus = 'completed';
-    order.receivedAccount = targetAcc;
+    order.receivedAccount = syncToAccount ? targetAcc : '';
     order.customerPaidDate = txDate;
   } else {
     // Hoàn tác về Chưa thu tiền (Khách nợ)
@@ -3934,7 +3938,7 @@ async function applyOrderSupplierPaymentState(order, { supplierPaid, supplierPai
       const accHubRole = updatedAcc?.hubRole || 'hub1_income';
       const tx = await Transaction.create({
         date: txDate,
-        title: `Trả vốn NCC (${order.supplierName || 'Đối tác'}): Đơn ${order.customerName} (${order.serviceName || 'Bán dấu / Khắc dấu'})`,
+        title: `Trả vốn NCC (${order.supplierName || 'Đối tác'}): Đơn ${order.customerName}${order.serviceName ? ' (' + order.serviceName + ')' : ''}`,
         amount: costAmt,
         type: 'expense',
         accountName: targetAcc,
@@ -3951,7 +3955,7 @@ async function applyOrderSupplierPaymentState(order, { supplierPaid, supplierPai
     order.supplierPaidAmount = costAmt;
     order.supplierRemainingAmount = 0;
     order.supplierPaymentStatus = 'completed';
-    order.supplierPaidAccount = targetAcc;
+    order.supplierPaidAccount = syncToAccount ? targetAcc : '';
     order.supplierPaidDate = txDate;
   } else {
     // Hoàn tác về Chưa trả vốn (Nợ NCC)
@@ -3982,6 +3986,181 @@ async function applyOrderSupplierPaymentState(order, { supplierPaid, supplierPai
   }
 }
 
+// ==================== DANH MỤC KHÁCH HÀNG & TỔNG HỢP CÔNG NỢ KHÁCH HÀNG ====================
+async function ensureCustomerRecord(rawName) {
+  const cleanName = String(rawName || '').trim();
+  const key = normalizeKey(cleanName);
+  if (!key) return null;
+  let customer = await Customer.findOne({ customerKey: key });
+  if (!customer) {
+    try {
+      customer = await Customer.create({
+        customerKey: key,
+        customerName: cleanName
+      });
+    } catch (err) {
+      // Nếu vừa có request song song tạo cùng key, đọc lại bản ghi đó
+      customer = await Customer.findOne({ customerKey: key });
+    }
+  }
+  return customer;
+}
+
+// Gom khách hàng đã lưu (Customer) + khách hàng từ các đơn hàng cũ (ServiceOrder) theo thời gian thực (không sửa DB cũ)
+function buildCustomerDebtDirectory(customers = [], serviceOrders = []) {
+  const map = new Map();
+
+  for (const c of (customers || [])) {
+    const key = normalizeKey(c.customerKey || c.customerName);
+    if (!key) continue;
+    map.set(key, {
+      _id: c._id ? String(c._id) : null,
+      isSaved: true,
+      customerKey: key,
+      customerName: String(c.customerName || '').trim(),
+      phone: String(c.phone || '').trim(),
+      note: String(c.note || '').trim(),
+      totalOrders: 0,
+      unpaidOrdersCount: 0,
+      paidOrdersCount: 0,
+      totalSaleAmount: 0,
+      unpaidAmount: 0,
+      paidAmount: 0,
+      totalCostAmount: 0,
+      totalProfit: 0,
+      lastOrderDate: ''
+    });
+  }
+
+  for (const o of (serviceOrders || [])) {
+    const rawName = String(o.customerName || '').trim();
+    const key = normalizeKey(o.customerKey || rawName);
+    if (!key) continue;
+    let entry = map.get(key);
+    if (!entry) {
+      entry = {
+        _id: null,
+        isSaved: false,
+        customerKey: key,
+        customerName: rawName,
+        phone: '',
+        note: '',
+        totalOrders: 0,
+        unpaidOrdersCount: 0,
+        paidOrdersCount: 0,
+        totalSaleAmount: 0,
+        unpaidAmount: 0,
+        paidAmount: 0,
+        totalCostAmount: 0,
+        totalProfit: 0,
+        lastOrderDate: ''
+      };
+      map.set(key, entry);
+    }
+
+    const sale = Math.max(0, Number(o.salePrice) || 0);
+    const cost = Math.max(0, Number(o.costPrice) || 0);
+    const isPaid = Boolean(o.customerPaid);
+
+    entry.totalOrders += 1;
+    entry.totalSaleAmount = safeMath.add(entry.totalSaleAmount, sale);
+    entry.totalCostAmount = safeMath.add(entry.totalCostAmount, cost);
+    entry.totalProfit = safeMath.add(entry.totalProfit, safeMath.subtract(sale, cost));
+    if (isPaid) {
+      entry.paidOrdersCount += 1;
+      entry.paidAmount = safeMath.add(entry.paidAmount, sale);
+    } else {
+      entry.unpaidOrdersCount += 1;
+      entry.unpaidAmount = safeMath.add(entry.unpaidAmount, sale);
+    }
+    const oDate = String(o.date || '');
+    if (oDate && (!entry.lastOrderDate || oDate > entry.lastOrderDate)) {
+      entry.lastOrderDate = oDate;
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (b.unpaidAmount !== a.unpaidAmount) return b.unpaidAmount - a.unpaidAmount;
+    if (b.totalOrders !== a.totalOrders) return b.totalOrders - a.totalOrders;
+    return a.customerName.localeCompare(b.customerName, 'vi');
+  });
+}
+
+app.get('/api/customers', authenticateToken, async (req, res) => {
+  try {
+    const [customers, serviceOrders] = await Promise.all([
+      Customer.find().sort({ customerName: 1 }),
+      ServiceOrder.find().sort({ date: -1, createdAt: -1 })
+    ]);
+    res.json({
+      success: true,
+      customers: buildCustomerDebtDirectory(customers, serviceOrders)
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/customers', authenticateToken, requireAnyPermission('manageDebts', 'manageTransactions'), async (req, res) => {
+  try {
+    const { customerName, phone, note } = req.body || {};
+    const cleanName = String(customerName || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({ success: false, message: 'Vui lòng nhập tên khách hàng' });
+    }
+    const key = normalizeKey(cleanName);
+    let customer = await Customer.findOne({ customerKey: key });
+    let existed = false;
+    if (customer) {
+      existed = true;
+      if (phone !== undefined && String(phone).trim()) customer.phone = String(phone).trim();
+      if (note !== undefined && String(note).trim()) customer.note = String(note).trim();
+      await customer.save();
+    } else {
+      customer = await Customer.create({
+        customerKey: key,
+        customerName: cleanName,
+        phone: String(phone || '').trim(),
+        note: String(note || '').trim()
+      });
+    }
+    res.json({
+      success: true,
+      customer,
+      existed,
+      message: existed ? `Khách hàng "${customer.customerName}" đã tồn tại trong danh sách` : `✓ Đã lưu khách hàng mới "${customer.customerName}"`
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.put('/api/customers/:id', authenticateToken, requireAnyPermission('manageDebts', 'manageTransactions'), async (req, res) => {
+  try {
+    const customer = await Customer.findById(req.params.id);
+    if (!customer) return res.status(404).json({ success: false, message: 'Không tìm thấy khách hàng' });
+    const { customerName, phone, note } = req.body || {};
+    if (customerName !== undefined && String(customerName).trim()) {
+      const cleanName = String(customerName).trim();
+      const nextKey = normalizeKey(cleanName);
+      if (nextKey !== customer.customerKey) {
+        const dup = await Customer.findOne({ customerKey: nextKey, _id: { $ne: customer._id } });
+        if (dup) {
+          return res.status(400).json({ success: false, message: `Đã có khách hàng tên "${dup.customerName}"` });
+        }
+        customer.customerKey = nextKey;
+      }
+      customer.customerName = cleanName;
+    }
+    if (phone !== undefined) customer.phone = String(phone || '').trim();
+    if (note !== undefined) customer.note = String(note || '').trim();
+    await customer.save();
+    res.json({ success: true, customer, message: `✓ Đã cập nhật khách hàng "${customer.customerName}"` });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 app.post('/api/service-orders', authenticateToken, requireAnyPermission('manageDebts', 'manageTransactions'), async (req, res) => {
   try {
     const {
@@ -3991,8 +4170,13 @@ app.post('/api/service-orders', authenticateToken, requireAnyPermission('manageD
       syncCustomerAccount, syncSupplierAccount
     } = req.body;
     if (!customerName || !customerName.trim()) {
-      return res.status(400).json({ success: false, message: 'Vui lòng nhập tên khách hàng' });
+      return res.status(400).json({ success: false, message: 'Vui lòng nhập tên khách hàng đặt đơn' });
     }
+
+    // Tự động tìm hoặc lưu khách hàng mới vào danh mục Customer để tổng hợp công nợ chính xác
+    const customerDoc = await ensureCustomerRecord(customerName);
+    const resolvedCustomerName = customerDoc ? customerDoc.customerName : customerName.trim();
+    const resolvedCustomerKey = customerDoc ? customerDoc.customerKey : normalizeKey(customerName);
 
     const sName = (supplierName || '').trim();
     const sKey = sName ? normalizeKey(sName) : '';
@@ -4001,16 +4185,20 @@ app.post('/api/service-orders', authenticateToken, requireAnyPermission('manageD
     const cPaid = Boolean(customerPaid);
     const sPaid = Boolean(supplierPaid);
     const orderDate = date || new Date().toISOString().slice(0, 10);
+    const cleanRecAcc = String(receivedAccount || '').trim();
+    const cleanSupAcc = String(supplierPaidAccount || '').trim();
 
     const order = new ServiceOrder({
-      customerName: customerName.trim(),
-      serviceName: (serviceName || 'Bán dấu / Khắc dấu').trim(),
+      customerName: resolvedCustomerName,
+      customerKey: resolvedCustomerKey,
+      customerId: customerDoc ? customerDoc._id : null,
+      serviceName: (serviceName !== undefined ? String(serviceName) : '').trim(),
       costPrice: cPrice,
       salePrice: sPrice,
       supplierName: sName,
       supplierKey: sKey,
-      receivedAccount: receivedAccount || 'Vietcombank',
-      supplierPaidAccount: supplierPaidAccount || receivedAccount || 'Vietcombank',
+      receivedAccount: cleanRecAcc,
+      supplierPaidAccount: cleanSupAcc,
       date: orderDate,
       note: (note || '').trim(),
       customerPaid: false,
@@ -4020,8 +4208,8 @@ app.post('/api/service-orders', authenticateToken, requireAnyPermission('manageD
     if (cPaid) {
       await applyOrderCustomerPaymentState(order, {
         customerPaid: true,
-        receivedAccount: receivedAccount || 'Vietcombank',
-        syncToAccount: syncCustomerAccount !== false,
+        receivedAccount: cleanRecAcc,
+        syncToAccount: syncCustomerAccount !== false && Boolean(cleanRecAcc),
         dateStr: orderDate
       });
     }
@@ -4029,8 +4217,8 @@ app.post('/api/service-orders', authenticateToken, requireAnyPermission('manageD
     if (sPaid) {
       await applyOrderSupplierPaymentState(order, {
         supplierPaid: true,
-        supplierPaidAccount: supplierPaidAccount || receivedAccount || 'Vietcombank',
-        syncToAccount: syncSupplierAccount !== false,
+        supplierPaidAccount: cleanSupAcc,
+        syncToAccount: syncSupplierAccount !== false && Boolean(cleanSupAcc),
         dateStr: orderDate
       });
     }
@@ -4042,7 +4230,7 @@ app.post('/api/service-orders', authenticateToken, requireAnyPermission('manageD
       await adjustSupplierDebtPot(sName, sKey, cPrice);
     }
 
-    res.json({ success: true, order, message: 'Đã lưu đơn hàng thành công' });
+    res.json({ success: true, order, customer: customerDoc, message: 'Đã lưu đơn hàng thành công' });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
@@ -4059,19 +4247,28 @@ app.put('/api/service-orders/:id', authenticateToken, requireAnyPermission('mana
     const oldOrder = await ServiceOrder.findById(req.params.id);
     if (!oldOrder) return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
 
+    const rawCustName = (customerName || oldOrder.customerName || '').trim();
+    const customerDoc = rawCustName ? await ensureCustomerRecord(rawCustName) : null;
+
     const newSName = (supplierName !== undefined ? supplierName : oldOrder.supplierName || '').trim();
     const newSKey = newSName ? normalizeKey(newSName) : '';
     const newCPrice = costPrice !== undefined ? Math.max(0, Number(costPrice) || 0) : oldOrder.costPrice;
     const newSPrice = salePrice !== undefined ? Math.max(0, Number(salePrice) || 0) : oldOrder.salePrice;
     const newCPaid = customerPaid !== undefined ? Boolean(customerPaid) : Boolean(oldOrder.customerPaid);
     const newSPaid = supplierPaid !== undefined ? Boolean(supplierPaid) : Boolean(oldOrder.supplierPaid);
+    const cleanRecAcc = receivedAccount !== undefined ? String(receivedAccount || '').trim() : String(oldOrder.receivedAccount || '').trim();
+    const cleanSupAcc = supplierPaidAccount !== undefined ? String(supplierPaidAccount || '').trim() : String(oldOrder.supplierPaidAccount || '').trim();
 
     const prevSName = oldOrder.supplierName;
     const prevSKey = oldOrder.supplierKey || (prevSName ? normalizeKey(prevSName) : '');
 
     // Cập nhật thông tin cơ bản
-    oldOrder.customerName = (customerName || oldOrder.customerName || '').trim();
-    oldOrder.serviceName = (serviceName || oldOrder.serviceName || 'Bán dấu / Khắc dấu').trim();
+    oldOrder.customerName = customerDoc ? customerDoc.customerName : rawCustName;
+    oldOrder.customerKey = customerDoc ? customerDoc.customerKey : normalizeKey(rawCustName);
+    if (customerDoc) oldOrder.customerId = customerDoc._id;
+    if (serviceName !== undefined) {
+      oldOrder.serviceName = String(serviceName || '').trim();
+    }
     oldOrder.costPrice = newCPrice;
     oldOrder.salePrice = newSPrice;
     oldOrder.supplierName = newSName;
@@ -4081,15 +4278,15 @@ app.put('/api/service-orders/:id', authenticateToken, requireAnyPermission('mana
 
     await applyOrderCustomerPaymentState(oldOrder, {
       customerPaid: newCPaid,
-      receivedAccount: receivedAccount || oldOrder.receivedAccount || 'Vietcombank',
-      syncToAccount: syncCustomerAccount !== false,
+      receivedAccount: cleanRecAcc,
+      syncToAccount: newCPaid ? (syncCustomerAccount !== false && Boolean(cleanRecAcc)) : true,
       dateStr: oldOrder.date
     });
 
     await applyOrderSupplierPaymentState(oldOrder, {
       supplierPaid: newSPaid,
-      supplierPaidAccount: supplierPaidAccount || oldOrder.supplierPaidAccount || receivedAccount || 'Vietcombank',
-      syncToAccount: syncSupplierAccount !== false,
+      supplierPaidAccount: cleanSupAcc,
+      syncToAccount: newSPaid ? (syncSupplierAccount !== false && Boolean(cleanSupAcc)) : true,
       dateStr: oldOrder.date
     });
 
@@ -4102,7 +4299,7 @@ app.put('/api/service-orders/:id', authenticateToken, requireAnyPermission('mana
       await reconcileSupplierDebtFromOrders(newSName, newSKey);
     }
 
-    res.json({ success: true, order: oldOrder, message: 'Đã cập nhật đơn hàng thành công' });
+    res.json({ success: true, order: oldOrder, customer: customerDoc, message: 'Đã cập nhật đơn hàng thành công' });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }

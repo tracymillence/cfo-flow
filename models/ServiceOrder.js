@@ -2,7 +2,9 @@ const mongoose = require('mongoose');
 
 const serviceOrderSchema = new mongoose.Schema({
   customerName: { type: String, required: true, trim: true },
-  serviceName: { type: String, default: 'Bán dấu / Khắc dấu', trim: true },
+  customerKey: { type: String, default: '', trim: true, index: true },
+  customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null },
+  serviceName: { type: String, default: '', trim: true }, // Tên đơn hàng khách đặt (VD: DNTN Phạm Thị Lượm)
   serviceType: { type: String, default: 'Bán dấu / Khắc dấu' },
 
   // Customer Side (Receivable / Doanh thu & Thu tiền khách)
