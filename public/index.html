@@ -1639,7 +1639,7 @@
             <button type="button" @click="openTransactionModal()"
                     class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs">
               <i class="fa-solid fa-plus text-[10px] text-emerald-400"></i>
-              <span>+ Ghi Giao Dịch Mới</span>
+              <span>Ghi Giao Dịch Mới</span>
             </button>
           </div>
 
@@ -1915,7 +1915,7 @@
                       x-show="currentUser?.isAdmin || currentUser?.permissions?.manageDiningWork || currentUser?.permissions?.manageDiningFamily"
                       class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs">
                 <i class="fa-solid fa-plus text-[10px] text-emerald-400"></i>
-                <span>+ Ghi Hóa Đơn / Bữa Ăn</span>
+                <span>Ghi Hóa Đơn / Bữa Ăn</span>
               </button>
               <button type="button" @click="openSettlementModal()"
                       x-show="currentUser?.isAdmin || currentUser?.permissions?.manageDiningWork || currentUser?.permissions?.manageDiningFamily"
@@ -1927,7 +1927,7 @@
                       x-show="currentUser?.isAdmin || currentUser?.permissions?.manageDiningWork || currentUser?.permissions?.manageDiningFamily"
                       class="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer">
                 <i class="fa-solid fa-user-plus text-[10px]"></i>
-                <span>+ Thêm Người</span>
+                <span>Thêm Người</span>
               </button>
             </div>
           </div>
@@ -2031,7 +2031,7 @@
                         x-show="currentUser?.isAdmin || currentUser?.permissions?.manageDiningWork || currentUser?.permissions?.manageDiningFamily"
                         class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer">
                   <i class="fa-solid fa-user-plus text-[10px]"></i>
-                  <span>+ Thêm Người</span>
+                  <span>Thêm Người</span>
                 </button>
 
                 <div class="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
@@ -2772,7 +2772,7 @@
               <button type="button" @click="openServiceOrderModal()"
                       class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer">
                 <i class="fa-solid fa-plus text-[10px]"></i>
-                <span>+ Ghi Đơn Hàng Mới</span>
+                <span>Ghi Đơn Hàng Mới</span>
               </button>
             </div>
           </div>
@@ -3121,7 +3121,7 @@
               <button type="button" @click="openPersonalExpenseModal(null, 'fixed_bill')"
                       class="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs">
                 <i class="fa-solid fa-plus text-[10px]"></i>
-                <span>+ Thêm Hóa Đơn Cố Định</span>
+                <span>Thêm Hóa Đơn Cố Định</span>
               </button>
               <button type="button" @click="openPersonalExpenseModal(null, 'savings_deposit')"
                       class="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition flex items-center gap-1.5 border border-indigo-200">
@@ -3411,7 +3411,7 @@
               <button type="button" @click="openPersonalExpenseModal(null, 'savings_deposit')"
                       class="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs whitespace-nowrap">
                 <i class="fa-solid fa-plus text-[10px]"></i>
-                <span>+ Nạp Tiết Kiệm Mới</span>
+                <span>Nạp Tiết Kiệm Mới</span>
               </button>
             </div>
 
@@ -3452,7 +3452,7 @@
               <button type="button" @click="openTransactionModal('expense', 'Ăn uống cá nhân', 'hub4_personal')"
                       class="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs whitespace-nowrap">
                 <i class="fa-solid fa-plus text-[10px]"></i>
-                <span>+ Ghi Khoản Chi Mới</span>
+                <span>Ghi Khoản Chi Mới</span>
               </button>
             </div>
 
@@ -6094,7 +6094,7 @@
           <button type="button" @click="createOrderForSelectedCustomer()" :disabled="!selectedCustomerDebtInfo"
                   class="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-40 cursor-pointer">
             <i class="fa-solid fa-plus text-[10px]"></i>
-            <span>+ Ghi Đơn Mới Cho Khách Này</span>
+            <span>Ghi Đơn Mới Cho Khách Này</span>
           </button>
           <button type="button" @click="copyCustomerDebtStatement()" :disabled="!selectedCustomerDebtInfo"
                   class="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-40 cursor-pointer">
@@ -6278,7 +6278,7 @@
         <button type="button" @click="createOrderForSupplier(selectedSupplierForHistory)"
                 class="px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer">
           <i class="fa-solid fa-plus text-[10px]"></i>
-          <span>+ Ghi Đơn Lẻ Mới Cho NCC Này</span>
+          <span>Ghi Đơn Lẻ Mới Cho NCC Này</span>
         </button>
 
         <div class="flex items-center gap-2">
